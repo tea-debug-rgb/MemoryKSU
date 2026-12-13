@@ -18,6 +18,8 @@ LOCAL_SRC_FILES := \
     daemon/state.cpp \
     daemon/supervisor.cpp \
     log/log.cpp \
-    util/format.cpp
+    util/append_file.cpp \
+    util/format.cpp \
+    util/json.cpp
 
 include $(BUILD_EXECUTABLE)

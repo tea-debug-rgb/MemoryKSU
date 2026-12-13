@@ -33,8 +33,10 @@ MemoryKSU/
 │   │   └── state.cpp/.h         # persist-to-sandbox, restore after soft reboot
 │   ├── log/                   # File logger shared by every daemon component (M0)
 │   │   └── log.cpp/.h
-│   ├── util/                  # Small shared helpers (M0)
-│   │   └── format.cpp/.h       # printf-style formatting with compile-time checked format strings
+│   ├── util/                  # Small shared helpers
+│   │   ├── format.cpp/.h       # printf-style formatting with compile-time checked format strings
+│   │   ├── append_file.cpp/.h  # append-only files with rotation; whole-file reads
+│   │   └── json.cpp/.h         # JSON string output
 │   ├── mem/                    # Memory core (M1)
 │   │   ├── vmem.cpp/.h          # process_vm_readv / process_vm_writev
 │   │   ├── procmem.cpp/.h       # /proc/<pid>/mem + /proc/<pid>/maps parsing
