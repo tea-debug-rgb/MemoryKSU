@@ -35,7 +35,7 @@ def stub_daemon():
     header[4] = 2  # ELFCLASS64
     header[5] = 1  # ELFDATA2LSB
     struct.pack_into("<HH", header, 16, 3, 183)  # ET_DYN, EM_AARCH64
-    return bytes(header) + b"/system/bin/linker64\0"
+    return bytes(header) + b"/system/bin/linker64\0process_vm_readv\0process_vm_writev\0"
 
 
 def script(body):
@@ -55,6 +55,10 @@ def replace(files, name, old, new):
     files[name] = files[name].replace(old, new)
 
 
+def daemon_without_writes(files):
+    files["bin/memk-sud"] = files["bin/memk-sud"].replace(b"process_vm_writev\0", b"\0")
+
+
 def daemon_as_x86(files):
     data = bytearray(files["bin/memk-sud"])
     struct.pack_into("<H", data, 18, 62)  # EM_X86_64
@@ -70,7 +74,8 @@ def daemon_version(repo):
 def fake_repository(root, version):
     """Just enough repository for verify(): a layout file and the version header."""
     (root / "jni" / "daemon").mkdir(parents=True)
-    (root / "REPO_LAYOUT.md").write_text("# REPO_LAYOUT.md\n\njni/ daemon/ version.h\n", encoding="utf-8")
+    (root / "jni" / "mem").mkdir(parents=True)
+    (root / "REPO_LAYOUT.md").write_text("# REPO_LAYOUT.md\n\njni/ daemon/ version.h mem/ core.cpp\n", encoding="utf-8")
     (root / "jni" / "daemon" / "version.h").write_text(
         '#pragma once\n#define MEMK_VERSION "{0}"\n'.format(version), encoding="utf-8")
     return root
@@ -115,6 +120,7 @@ def cases(version):
          "differs from MEMK_VERSION"),
         ("the daemon must not reference ptrace",
          lambda f: f.__setitem__("bin/memk-sud", f["bin/memk-sud"] + b"ptrace"), "references ptrace"),
+        ("the daemon must use process_vm_writev", daemon_without_writes, "does not use process_vm_writev"),
         ("the daemon must be arm64", daemon_as_x86, "not arm64"),
         ("the daemon must be an ELF", lambda f: f.__setitem__("bin/memk-sud", b"#!/system/bin/sh\n"), "not an ELF"),
     ]
@@ -138,10 +144,32 @@ def main():
                 failures += 1
                 print("FAIL {0}: expected a rejection containing {1!r}:\n{2}".format(name, expected, output.rstrip()))
 
+    # The native sources face the same forbidden operations and path allowlist as the scripts.
+    native_cases = [
+        ("a native path outside the allowlist", 'const char* kPath = "/dev/other";\n', "outside the AGENTS.md §1.4 allowlist"),
+        ("a native ptrace call", 'long probe() { return ptrace(0, 0, 0, 0); }\n', "forbidden operation 'ptrace'"),
+        ("a native read-only path is fine", 'const char* kPath = "/proc/%d/status";\n', None),
+        ("a native writable path is fine", 'const char* kPath = "/data/adb/memoryksu/state/x";\n', None),
+    ]
+    total = len(cases(version)) + len(native_cases)
+    for name, source, expected in native_cases:
+        with tempfile.TemporaryDirectory() as scratch:
+            # The work dir must stay outside the repository: the layout check lists everything.
+            repo = fake_repository(Path(scratch) / "repo", version)
+            native = repo / "jni" / "mem" / "core.cpp"
+            native.write_text(source, encoding="utf-8")
+            code, output = verify_module(Path(scratch) / "work", tool, repo, module_files(version))
+            if expected is None and code != 0:
+                failures += 1
+                print("FAIL {0}: expected the module to pass:\n{1}".format(name, output.rstrip()))
+            elif expected is not None and (code == 0 or expected not in output):
+                failures += 1
+                print("FAIL {0}: expected a rejection containing {1!r}:\n{2}".format(name, expected, output.rstrip()))
+
     if failures:
-        print("test_module_zip: {0} of {1} case(s) failed".format(failures, len(cases(version))))
+        print("test_module_zip: {0} of {1} case(s) failed".format(failures, total))
         return 1
-    print("PASS test_module_zip: {0} cases".format(len(cases(version))))
+    print("PASS test_module_zip: {0} cases".format(total))
     return 0
 
 

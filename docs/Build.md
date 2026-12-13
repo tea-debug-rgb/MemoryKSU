@@ -88,16 +88,30 @@ non-KernelSU environments, non-arm64 devices and Android below 12.
 
 ## Testing
 
-Device tests start with milestone M1 (memory core round trip). At the time of M0 the
-module has been built and verified on the host only; nothing has run on a device yet.
+### Host
 
-Checks available once a device is connected:
+`./build.sh` cross-compiles the daemon and runs `verify.sh` plus the verifier self-test. No
+host runs the daemon itself: it is an arm64 Android executable.
+
+### Device (milestone M1)
+
+Nothing has run on a device yet; the commands below are what M1 is verified with once the
+Redmi 14 Pro+ is connected. They need a root shell: `adb shell su -c '…'` triggers
+KernelSU's superuser prompt once (grant it to "Shell").
 
 ```sh
-adb push dist/memoryksu-0.1.0.zip /data/local/tmp/memoryksu/
-adb shell su -c 'ksud module install /data/local/tmp/memoryksu/memoryksu-0.1.0.zip'
-adb shell su -c '/data/adb/modules/memoryksu/bin/memk-sud status'
-adb shell su -c 'cat /data/adb/memoryksu/logs/daemon.log'
+adb push dist/memoryksu-<version>.zip /data/local/tmp/memoryksu/
+adb shell su -c 'ksud module install /data/local/tmp/memoryksu/memoryksu-<version>.zip'
+adb shell su -c '/data/adb/modules/memoryksu/bin/memk-sud status --json'   # daemon, context
+adb shell su -c '/data/adb/modules/memoryksu/bin/memk-sud selftest'       # the M1 test
+adb shell su -c '/data/adb/modules/memoryksu/bin/memk-sud ps --package com.android.systemui'
+adb shell su -c '/data/adb/modules/memoryksu/bin/memk-sud maps <pid> | head -c 2000'   # a real app
+adb shell su -c '/data/adb/modules/memoryksu/bin/memk-sud read <pid> <addr> 64 --via mem'
+adb shell su -c 'cat /data/adb/memoryksu/logs/daemon.log /data/adb/memoryksu/state/writes.log'
 ```
 
+`selftest` covers the M1 criteria — the read/write round trip on a helper process through
+both `process_vm_readv` and `/proc/<pid>/mem`, and the proof that the helper is never
+traced or stopped (see `docs/Architecture.md`). `ps`, `maps` and `read` against a real app
+add the case the helper cannot cover: a target in another SELinux domain.
 `/data/local/tmp/memoryksu/` is the build/test location of the `AGENTS.md` §1.4 allowlist.

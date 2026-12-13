@@ -46,7 +46,7 @@ VERSION_DEFINE_RE = re.compile(r'^#define MEMK_VERSION "([^"]*)"', re.MULTILINE)
 # AGENTS.md §1.4: the only writable locations of the whole project.
 WRITABLE_PREFIXES = ("/data/adb/memoryksu", "/data/adb/modules", "/data/local/tmp/memoryksu")
 # Paths the module may read or execute but never write. Extend only after checking AGENTS.md.
-READONLY_PREFIXES = ("/dev/null", "/system/bin/sh")
+READONLY_PREFIXES = ("/dev/null", "/system/bin/sh", "/proc", "/data/system/packages.list")
 ABSOLUTE_PATH_RE = re.compile(r"(?<![\w./-])(/[A-Za-z0-9_.+@%-]+(?:/[A-Za-z0-9_.+@%-]+)*/?)")
 
 # Operations the module must never perform: AGENTS.md §1.1-1.3 (partitions, block devices),
@@ -78,6 +78,8 @@ FORBIDDEN_IN_NATIVE = (
 # Android's init commands `stop` and `start` restart the framework: a line that is only one
 # of them is a soft reboot, which the module must never trigger (AGENTS.md §1.6).
 BARE_INIT_COMMAND_RE = re.compile(r"^\s*(?:stop|start)\s*$", re.MULTILINE)
+# The kernel interfaces every daemon build must contain (AGENTS.md §2.1).
+REQUIRED_DAEMON_SYSCALLS = (b"process_vm_readv", b"process_vm_writev")
 
 # Repository entries that are generated and never listed in REPO_LAYOUT.md.
 GENERATED_ENTRIES = {"build", "dist", ".git"}
@@ -218,6 +220,9 @@ def check_daemon(data):
         failures.append("bin/memk-sud: needs libc++_shared.so; build with APP_STL := c++_static")
     if b"ptrace" in data:
         failures.append("bin/memk-sud: references ptrace (AGENTS.md §2.2 forbids it)")
+    for name in REQUIRED_DAEMON_SYSCALLS:
+        if name not in data:
+            failures.append("bin/memk-sud: does not use {0} (AGENTS.md §2.1)".format(name.decode("ascii")))
     return failures
 
 
@@ -228,10 +233,13 @@ def check_sources(repo):
         if path.suffix not in NATIVE_SUFFIXES or not path.is_file():
             continue
         code = strip_c_comments(path.read_text(encoding="utf-8"))
+        name = path.relative_to(repo).as_posix()
         for label, pattern in FORBIDDEN_IN_NATIVE:
             if pattern.search(code):
-                failures.append("{0}: forbidden operation '{1}' (AGENTS.md §1 and §2)".format(
-                    path.relative_to(repo).as_posix(), label))
+                failures.append("{0}: forbidden operation '{1}' (AGENTS.md §1 and §2)".format(name, label))
+        for absolute in sorted(set(ABSOLUTE_PATH_RE.findall(code))):
+            if not absolute.startswith(WRITABLE_PREFIXES + READONLY_PREFIXES):
+                failures.append("{0}: path {1} is outside the AGENTS.md §1.4 allowlist".format(name, absolute))
     return failures
 
 
