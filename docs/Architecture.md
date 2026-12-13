@@ -1,6 +1,6 @@
 # Architecture — MemoryKSU
 
-> Status: **M0 (scaffold)**. Everything marked *planned* is intent, not code.
+> Status: **M1 (memory core)**. Everything marked *planned* is intent, not code.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components
@@ -9,7 +9,7 @@
 |---|---|---|---|
 | Installer and boot hooks | `module.prop`, `*.sh` | M0 | written, not yet exercised on a device |
 | Daemon process: start/stop/status, single instance, module-flag watch | `jni/daemon`, `jni/log`, `jni/util` | M0 | builds; not yet run on a device |
-| Memory core (`process_vm_readv`/`writev`, `/proc/<pid>/mem`, maps) | `jni/mem` | M1 | planned |
+| Memory core: checked reads/writes, regions, process identity, write-ahead log | `jni/mem` | M1 | builds; self-test written, not yet run on a device |
 | Lua 5.4 host, manifests, permission engine, Lua bindings | `jni/script`, `jni/perms`, `jni/bridge`, `jni/lua54` | M2 | planned |
 | IPC server and wire protocol | `jni/ipc` | M2–M4 | planned |
 | WebUI | `webroot/` | M3 | planned |
@@ -45,10 +45,10 @@ The daemon writes to exactly one directory tree
 ```
 run/memk-sud.pid   pid of the running daemon; doubles as the single-instance lock
 logs/daemon.log    daemon log; rotated to daemon.log.1 at 1 MiB
+state/writes.log   write-ahead log: intent and outcome of every memory write
 ```
 
-`scripts/` (installed scripts) and `state/` (grants, write-ahead log, persisted run state)
-are added with M2.
+`scripts/` (installed scripts) and the grants and run state under `state/` are added with M2.
 
 ## Daemon lifecycle
 
@@ -107,25 +107,130 @@ shared open file description, so there is no window in which two daemons can sta
 ## Command line
 
 ```
-memk-sud start [--module-dir DIR]   start detached; exit 0 when a daemon runs afterwards
-memk-sud run [--module-dir DIR]     foreground, mirrors the log to stderr (debugging)
-memk-sud status [--json]            exit 0 running, 3 not running, 1 error
-memk-sud stop                       SIGTERM, SIGKILL after 5 s
+memk-sud start [--module-dir DIR]         start detached; exit 0 when a daemon runs afterwards
+memk-sud run [--module-dir DIR]           foreground, mirrors the log to stderr (debugging)
+memk-sud status [--json]                  exit 0 running, 3 not running, 1 error
+memk-sud stop                             SIGTERM, SIGKILL after 5 s
+memk-sud ps [--package NAME]              processes as JSON (pid, uid, name, package, context)
+memk-sud maps <pid>                       memory regions of a process as JSON
+memk-sud read <pid> <addr> <len>          hex dump, at most 1 MiB per call
+memk-sud write <pid> <addr> <hexdigits>   write; logged in the write-ahead log as actor "cli"
+memk-sud selftest [--json]                the M1 test described below
 memk-sud version
 ```
 
-`status --json` prints one object (`running`, `pid`, `version`, `build`, `sandbox`) and is
-the status source of the WebUI (M3). `--module-dir` is the directory KernelSU installed the
-module into; passing `$MODDIR` follows the KernelSU rule not to hardcode the module path in
-scripts.
+`read` and `write` take `--via vm` (default: `process_vm_readv`/`writev`) or `--via mem`
+(`/proc/<pid>/mem`). Addresses are decimal or `0x` hexadecimal. The five inspection and
+test commands run in the calling root process; they exist for verification and
+administration until the IPC of M2 replaces direct calls.
+
+`status --json` prints one object (`running`, `pid`, `version`, `build`, `sandbox`,
+`context`) and is the status source of the WebUI (M3). `--module-dir` is the directory
+KernelSU installed the module into; passing `$MODDIR` follows the KernelSU rule not to
+hardcode the module path in scripts.
+
+## Memory core (M1)
+
+### Two interfaces, one contract
+
+| Interface | Code | Mechanism | Permission check in the kernel |
+|---|---|---|---|
+| `vm` | `vmem.cpp` | [`process_vm_readv(2)`](https://man7.org/linux/man-pages/man2/process_vm_readv.2.html) / [`process_vm_writev(2)`](https://man7.org/linux/man-pages/man2/process_vm_writev.2.html) | `PTRACE_MODE_ATTACH_REALCREDS` — a check, not an attach |
+| `mem` | `procmem.cpp` | `open("/proc/<pid>/mem")` then [`pread(2)`](https://man7.org/linux/man-pages/man2/pread.2.html) / [`pwrite(2)`](https://man7.org/linux/man-pages/man2/pwrite.2.html) | `PTRACE_MODE_ATTACH` at `open` ([proc_pid_mem(5)](https://man7.org/linux/man-pages/man5/proc_pid_mem.5.html)) |
+
+`memory.cpp` puts one contract on top of both (`readMemory`, `writeMemory`):
+
+1. **The range must be mapped with the needed permission.** `regions.cpp` parses
+   `/proc/<pid>/maps` and checks every byte of the range. Otherwise nothing happens and the
+   reason is returned: "address 0x… is not mapped" or "0x… lies in a mapping without write
+   permission: 0x…-0x… r--p /apex/…". The daemon checks this itself on purpose: on kernels
+   before the `vm.proc_mem` rework, writes through `/proc/<pid>/mem` were forced
+   (`FOLL_FORCE`) into read-only private mappings, so the kernel alone would not refuse
+   them ([fs/proc/base.c](https://github.com/torvalds/linux/blob/master/fs/proc/base.c)).
+2. **A short transfer is an error.** Both interfaces report fewer bytes when the range
+   stops being mapped; the caller never gets a silently partial result.
+3. **Every write is logged before it is attempted** (below).
+4. **The target is never stopped.** Neither interface attaches; the target has no tracer
+   and keeps its scheduling (AGENTS.md §2.1, §2.2).
+
+The maps parser follows the kernel's own printer
+([fs/proc/task_mmu.c](https://github.com/torvalds/linux/blob/master/fs/proc/task_mmu.c)):
+`<start>-<end> <rwxp> <file offset> <major>:<minor> <inode>[ <path>]`, one mapping per
+line, the path padded and possibly empty or containing spaces.
+
+### Process identity (`process.cpp`)
+
+`/proc/<pid>/cmdline` holds the process name: for app processes the package name, or
+`package:suffix` for secondary processes, because the zygote sets argv[0] to the "nice
+name" ([Zygote.java](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/com/android/internal/os/Zygote.java)).
+A process can rewrite its own command line, so a pid only counts as an app's process when
+**both** hold:
+
+- the name up to the first `:` is listed in `/data/system/packages.list`, and
+- the process's real uid equals the uid listed there.
+
+`/data/system/packages.list` is written by the framework's package manager — one line per
+package, `<package> <uid> <debuggable> <data dir> <seinfo> <gids> …`
+([Settings.java](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/Settings.java))
+— and is readable by root only. It is cached until its size or modification time changes.
+Isolated processes (their uid differs from the package's) and native daemons resolve to no
+package; from M2 on that means no grant and no access. This rule is what the permission
+engine will key grants on.
+
+### Write-ahead log (`wal.cpp`)
+
+`state/writes.log` (0600, rotates at 8 MiB), two lines per write — the first one flushed
+with [`fdatasync(2)`](https://man7.org/linux/man-pages/man2/fdatasync.2.html) before the
+target is touched:
+
+```
+W <unix ms> <actor> <pid> <target> <address> <length> <interface>
+R <unix ms> <actor> <pid> <address> <applied bytes> <ok or error>
+```
+
+`actor` is who is to blame (today `selftest` or `cli`, from M2 on the script id), `target`
+the package of the target process or `-`. A daemon that cannot write the log refuses to
+start, and a write whose intent could not be flushed is not performed (AGENTS.md §2.3,
+fail closed).
+
+### SELinux
+
+The module ships no policy (AGENTS.md §2.4). The daemon logs its own context at startup,
+`status --json` reports it, and an access denied with `EPERM`/`EACCES` names both sides:
+`… failed: Permission denied [access check denied: this process is u:r:su:s0, the target is
+u:r:untrusted_app:s0:c…]`. KernelSU v3.3.2 itself declares its root domain permissive and
+adds `allow <domain> ALL ALL ALL`
+([kernel/selinux/rules.c](https://github.com/tiann/KernelSU/blob/v3.3.2/kernel/selinux/rules.c)),
+so no further policy is expected to be needed — the self-test below is what verifies that
+on the device.
+
+### Self-test (`memk-sud selftest`)
+
+`selftest.cpp` forks a helper that maps three pages (`rw`, `r--`, `---`), fills them with
+known patterns and raises a counter in the first page about once per millisecond. The
+parent then checks, through the core:
+
+| Check | Evidence |
+|---|---|
+| identity | the helper's pid resolves to name, uid and SELinux context |
+| maps | the three mappings are listed as `rw-p`, `r--p`, `---p` |
+| reads | both interfaces return the initial pattern |
+| writes | `process_vm_writev` and `/proc/<pid>/mem` each write a pattern; each is read back through the *other* interface, and the helper confirms both from its own memory |
+| never stopped | the counter keeps rising across all operations, `TracerPid` stays 0, the state is never `t` or `T` |
+| refusals | reading the `---` page, writing the `r--` page (through both interfaces) and reading across the end of a mapping all fail with their reason; the read-only page is unchanged |
+| write-ahead log | holds intent and outcome lines for the two writes |
+| dead process | after the helper is killed, reading and writing its pid fail |
+
+Exit status 0 only when every check passes; `--json` prints the report.
 
 ## Supervisor loop
 
 `SIGTERM` and `SIGINT` are blocked in every process of the daemon tree and consumed by
 [`sigtimedwait(2)`](https://man7.org/linux/man-pages/man2/sigtimedwait.2.html) in the loop,
 so no signal handler ever runs and nothing can be interrupted mid-operation. Each wake-up
-(every 2 s, or immediately on a termination signal) checks the module flags. M2 adds script
-scheduling and M5 front-end supervision to the same loop.
+(every 2 s, or immediately on a termination signal) checks the module flags. The loop opens
+the write-ahead log first and refuses to run without it. M2 adds script scheduling and M5
+front-end supervision to the same loop.
 
 ## Logging
 
@@ -209,6 +314,14 @@ Android availability is documented in the
 | `fdopen`, `fwrite`, `fclose`, `fflush` | log file | [fdopen(3)](https://man7.org/linux/man-pages/man3/fdopen.3.html), [fwrite(3)](https://man7.org/linux/man-pages/man3/fwrite.3.html), [fclose(3)](https://man7.org/linux/man-pages/man3/fclose.3.html), [fflush(3)](https://man7.org/linux/man-pages/man3/fflush.3.html) |
 | `printf`, `dprintf`, `snprintf`, `vsnprintf`, `va_start` | CLI output, formatting | [printf(3)](https://man7.org/linux/man-pages/man3/printf.3.html), [dprintf(3)](https://man7.org/linux/man-pages/man3/dprintf.3.html), [snprintf(3)](https://man7.org/linux/man-pages/man3/snprintf.3.html), [va_start(3)](https://man7.org/linux/man-pages/man3/va_start.3.html) |
 | `strtol`, `strerror` | pid file parsing, error text | [strtol(3)](https://man7.org/linux/man-pages/man3/strtol.3.html), [strerror(3)](https://man7.org/linux/man-pages/man3/strerror.3.html); bionic's `strerror` is thread-safe ([source](https://android.googlesource.com/platform/bionic/+/master/libc/bionic/strerror.cpp)) |
+
+| `process_vm_readv`, `process_vm_writev` | reading and writing another process without stopping it | [process_vm_readv(2)](https://man7.org/linux/man-pages/man2/process_vm_readv.2.html), [process_vm_writev(2)](https://man7.org/linux/man-pages/man2/process_vm_writev.2.html); kernel side [mm/process_vm_access.c](https://github.com/torvalds/linux/blob/master/mm/process_vm_access.c) |
+| `pread`, `pwrite` | `/proc/<pid>/mem` | [pread(2)](https://man7.org/linux/man-pages/man2/pread.2.html), [pwrite(2)](https://man7.org/linux/man-pages/man2/pwrite.2.html) |
+| `fdatasync` | flushing a write-ahead record before the write | [fdatasync(2)](https://man7.org/linux/man-pages/man2/fdatasync.2.html) |
+| `opendir`, `readdir`, `closedir` | listing `/proc` | [opendir(3)](https://man7.org/linux/man-pages/man3/opendir.3.html), [readdir(3)](https://man7.org/linux/man-pages/man3/readdir.3.html), [closedir(3)](https://man7.org/linux/man-pages/man3/closedir.3.html) |
+| `mmap`, `mprotect`, `sysconf` | the helper's mappings in the self-test | [mmap(2)](https://man7.org/linux/man-pages/man2/mmap.2.html), [mprotect(2)](https://man7.org/linux/man-pages/man2/mprotect.2.html), [sysconf(3)](https://man7.org/linux/man-pages/man3/sysconf.3.html) |
+| `/proc/<pid>/maps`, `/status`, `/cmdline`, `/attr/current` (read only) | regions, uid and tracer state, process name, SELinux contexts | printed by [fs/proc/task_mmu.c](https://github.com/torvalds/linux/blob/master/fs/proc/task_mmu.c), [fs/proc/array.c](https://github.com/torvalds/linux/blob/master/fs/proc/array.c), [fs/proc/base.c](https://github.com/torvalds/linux/blob/master/fs/proc/base.c) |
+| `/data/system/packages.list` (read only) | package → uid | [Settings.java](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/pm/Settings.java) |
 
 Deliberately absent: [`ptrace(2)`](https://man7.org/linux/man-pages/man2/ptrace.2.html)
 (`AGENTS.md` §2.2). `tools/module_zip.py` fails the build when the daemon binary or a

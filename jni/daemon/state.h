@@ -12,8 +12,10 @@ namespace memk {
 constexpr const char* kSandboxDir = "/data/adb/memoryksu";
 constexpr const char* kRunDir = "/data/adb/memoryksu/run";    // pid file; IPC socket from M2 on
 constexpr const char* kLogDir = "/data/adb/memoryksu/logs";   // daemon.log
+constexpr const char* kStateDir = "/data/adb/memoryksu/state";  // write-ahead log; grants and run state from M2 on
 constexpr const char* kPidFile = "/data/adb/memoryksu/run/memk-sud.pid";
 constexpr const char* kDaemonLog = "/data/adb/memoryksu/logs/daemon.log";
+constexpr const char* kWriteAheadLog = "/data/adb/memoryksu/state/writes.log";
 
 // Creates the sandbox directories that are missing and tightens every one of them to
 // 0700. Returns false (with `error` set) when a directory cannot be created or fixed;

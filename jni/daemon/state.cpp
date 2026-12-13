@@ -34,7 +34,7 @@ bool writeAll(int fd, const char* data, size_t size) {
 }  // namespace
 
 bool ensureSandbox(std::string& error) {
-    for (const char* dir : {kSandboxDir, kRunDir, kLogDir}) {
+    for (const char* dir : {kSandboxDir, kRunDir, kLogDir, kStateDir}) {
         if (mkdir(dir, 0700) != 0 && errno != EEXIST) {
             error = describe("create", dir, errno);
             return false;

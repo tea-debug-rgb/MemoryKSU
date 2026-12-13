@@ -14,10 +14,18 @@ LOCAL_MODULE := memk-sud
 LOCAL_C_INCLUDES := $(LOCAL_PATH) $(MEMK_GENERATED)
 LOCAL_CPPFLAGS := -std=c++20 -Wall -Wextra -Wshadow -Werror=return-type -Werror=format -fno-omit-frame-pointer
 LOCAL_SRC_FILES := \
+    daemon/commands.cpp \
     daemon/main.cpp \
     daemon/state.cpp \
     daemon/supervisor.cpp \
     log/log.cpp \
+    mem/memory.cpp \
+    mem/process.cpp \
+    mem/procmem.cpp \
+    mem/regions.cpp \
+    mem/selftest.cpp \
+    mem/vmem.cpp \
+    mem/wal.cpp \
     util/append_file.cpp \
     util/format.cpp \
     util/json.cpp

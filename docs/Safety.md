@@ -3,7 +3,7 @@
 This is the user-facing form of the rules in `AGENTS.md` §1 and §2. `AGENTS.md` is the
 binding text; if this page and `AGENTS.md` ever disagree, `AGENTS.md` wins.
 
-> Status: **M0 (scaffold)**. The policies are final; "what the build enforces" describes
+> Status: **M1 (memory core)**. The policies are final; "what the build enforces" describes
 > checks that exist today.
 
 ## What MemoryKSU never does
@@ -21,7 +21,8 @@ binding text; if this page and `AGENTS.md` ever disagree, `AGENTS.md` wins.
 - **Never reboots the device**, fully or softly. Installs use KernelSU's hot install when
   available; otherwise the module waits for a reboot the *user* decides to do (§1.6).
 - **Never stops a target app.** Reads and writes use `process_vm_readv`/`writev` and
-  `/proc/<pid>/mem`; `ptrace` is not used (§2.1–2.2).
+  `/proc/<pid>/mem`; `ptrace` is not used (§2.1–2.2). The memory core's self-test proves on
+  the device that the target keeps running untraced.
 
 This holds for every rooted device the same way: with an unlocked bootloader (full root)
 and with a locked bootloader (temporary root). The module content is identical for both
@@ -41,6 +42,18 @@ Everything else on the device is read-only to MemoryKSU. File permissions inside
 sandbox are `0700 root:root`; module files get the permissions and SELinux label KernelSU
 assigns (`u:object_r:system_file:s0`, the daemon `0755`).
 
+## How memory writes are gated
+
+- A read or a write only happens when `/proc/<pid>/maps` shows the whole range as mapped
+  with that permission. A read-only or unmapped range is refused with the reason; nothing
+  is partially written.
+- Every write is recorded **before** it happens in `/data/adb/memoryksu/state/writes.log`:
+  who wrote (script id once M2 exists, otherwise the command), which process and package,
+  address, length and the interface used — followed by the outcome. A write whose record
+  could not be saved to disk is not performed.
+- A process only counts as an app's process when its name and its uid both match the
+  package list, so no process can borrow another app's identity.
+
 ## What the build enforces
 
 `./build.sh` ends with `verify.sh`, which fails whenever the module zip or the native
@@ -48,6 +61,8 @@ sources contain:
 
 - a reference to `reboot`, `fastboot`, `dd`, `flash_image`, `/dev/block`, `mount`,
   `umount`, `chcon`, `setenforce`, a policy-loading tool, or `ptrace`;
+- a path outside the three locations above in a script or in the native sources;
+- a daemon binary that does not contain both `process_vm_readv` and `process_vm_writev`;
 - a bare `stop`/`start` line (Android's soft-reboot commands);
 - an absolute path outside the three locations above (plus `/dev/null` and
   `/system/bin/sh`, which are only read or executed);

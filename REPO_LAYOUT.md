@@ -29,6 +29,7 @@ MemoryKSU/
 │   ├── daemon/                 # memk-sud: entry, supervisor loop, zygote-reboot resilience
 │   │   ├── main.cpp
 │   │   ├── version.h            # MEMK_VERSION — must equal `version=` in module.prop
+│   │   ├── commands.cpp/.h      # root shell commands: ps, maps, read, write, selftest (M1)
 │   │   ├── supervisor.cpp/.h    # PID/liveness watch of front-end host; auto re-inject (M5)
 │   │   └── state.cpp/.h         # persist-to-sandbox, restore after soft reboot
 │   ├── log/                   # File logger shared by every daemon component (M0)
@@ -38,9 +39,13 @@ MemoryKSU/
 │   │   ├── append_file.cpp/.h  # append-only files with rotation; whole-file reads
 │   │   └── json.cpp/.h         # JSON string output
 │   ├── mem/                    # Memory core (M1)
+│   │   ├── memory.cpp/.h       # checked read/write entry points shared by both interfaces
 │   │   ├── vmem.cpp/.h          # process_vm_readv / process_vm_writev
-│   │   ├── procmem.cpp/.h       # /proc/<pid>/mem + /proc/<pid>/maps parsing
-│   │   └── regions.cpp/.h       # region enumeration, address→region lookup
+│   │   ├── procmem.cpp/.h       # /proc/<pid>/mem + raw /proc/<pid>/maps text
+│   │   ├── regions.cpp/.h       # region enumeration, address→region lookup, range checks
+│   │   ├── process.cpp/.h       # process identity: pid → name, uid, package, SELinux context
+│   │   ├── wal.cpp/.h           # write-ahead log: every write recorded before it happens
+│   │   └── selftest.cpp/.h      # on-device test of the core on a helper process
 │   ├── perms/                  # Permission engine (M2) — fail-closed, root-owned store
 │   │   ├── engine.cpp/.h
 │   │   └── store.cpp/.h         # grants DB in /data/adb/memoryksu/ (§1.4 allowlist)
@@ -124,7 +129,8 @@ rejects every other file, so no stray artifact can ship.
 run/memk-sud.pid         daemon pid + single-instance lock
 logs/daemon.log          daemon log (rotates to daemon.log.1 at 1 MiB)
 scripts/                 installed scripts (M2)
-state/                   grants, write-ahead write log, persisted run state (M2)
+state/writes.log         write-ahead log of every memory write (M1)
+state/                   grants and persisted run state (M2)
 ```
 
 ## Conventions

@@ -18,7 +18,10 @@
 #include <thread>
 
 #include "../log/log.h"
+#include "../mem/memory.h"
+#include "../mem/process.h"
 #include "../util/format.h"
+#include "../util/json.h"
 #include "version.h"
 
 namespace memk {
@@ -87,15 +90,16 @@ bool moduleDeactivated(const std::string& moduleDir, std::string& reason) {
         struct stat status {};
         return stat(path.c_str(), &status) != 0 && (errno == ENOENT || errno == ENOTDIR);
     };
+    const std::string flags = moduleDir + "/";
     if (absent(moduleDir)) {
         reason = "the module directory " + moduleDir + " disappeared";
         return true;
     }
-    if (!absent(moduleDir + "/disable")) {
+    if (!absent(flags + "disable")) {
         reason = "the module was disabled in the KernelSU manager";
         return true;
     }
-    if (!absent(moduleDir + "/remove")) {
+    if (!absent(flags + "remove")) {
         reason = "the module was marked for removal in the KernelSU manager";
         return true;
     }
@@ -178,6 +182,15 @@ int runDaemonLoop(const StartOptions& options, PidFile& pidFile) {
               static_cast<int>(getpid()));
     if (!options.module_dir.empty()) {
         log::logf(log::Level::Info, "watching %s for the disable/remove flags", options.module_dir.c_str());
+    }
+    // Recorded for support: memory access is governed by SELinux contexts (AGENTS.md §2.4).
+    log::logf(log::Level::Info, "running in SELinux context %s", processContext(getpid()).c_str());
+    // Fail closed: a daemon that cannot attribute writes must not offer them.
+    std::string error;
+    if (!openWriteAheadLog(error)) {
+        log::logf(log::Level::Error, "cannot open the write-ahead log: %s", error.c_str());
+        pidFile.remove();
+        return 1;
     }
 
     sigset_t termination;
@@ -321,8 +334,9 @@ int printStatus(bool json) {
     }
 
     if (json) {
-        std::printf("{\"running\":%s,\"pid\":%d,\"version\":\"%s\",\"build\":\"%s\",\"sandbox\":\"%s\"}\n",
-                    running ? "true" : "false", static_cast<int>(pid), MEMK_VERSION, MEMK_BUILD_ID, kSandboxDir);
+        std::printf("{\"running\":%s,\"pid\":%d,\"version\":\"%s\",\"build\":\"%s\",\"sandbox\":\"%s\",\"context\":%s}\n",
+                    running ? "true" : "false", static_cast<int>(pid), MEMK_VERSION, MEMK_BUILD_ID, kSandboxDir,
+                    jsonString(processContext(getpid())).c_str());
     } else if (running) {
         std::printf("memk-sud: running (pid %d), version %s, build %s\n", static_cast<int>(pid), MEMK_VERSION,
                     MEMK_BUILD_ID);
