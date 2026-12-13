@@ -1,0 +1,88 @@
+# Safety — MemoryKSU
+
+This is the user-facing form of the rules in `AGENTS.md` §1 and §2. `AGENTS.md` is the
+binding text; if this page and `AGENTS.md` ever disagree, `AGENTS.md` wins.
+
+> Status: **M0 (scaffold)**. The policies are final; "what the build enforces" describes
+> checks that exist today.
+
+## What MemoryKSU never does
+
+- **Never writes a bootloader-protected partition or image.** Not `boot`, `init_boot`,
+  `vendor_boot`, `recovery`, `dtbo`, `vbmeta`, `preloader`, `lk`, `tee`, `modem`, `efs`,
+  `persist`, nor anything with such a name. There is no code path for it: the module ships
+  no `dd`, no image flashing, no raw block-device access (`AGENTS.md` §1.1–1.3).
+- **Never touches Verified Boot.** No AVB footer, hashtree or rollback-index write (§1.2).
+- **Never mounts anything.** The zip has no `system/` directory; KernelSU overlays nothing
+  (§1.5).
+- **Never changes SELinux policy.** The module ships no `sepolicy.rule`. If a device's
+  policy blocks the daemon, MemoryKSU reports it and stops; it never weakens the policy
+  (§2.4).
+- **Never reboots the device**, fully or softly. Installs use KernelSU's hot install when
+  available; otherwise the module waits for a reboot the *user* decides to do (§1.6).
+- **Never stops a target app.** Reads and writes use `process_vm_readv`/`writev` and
+  `/proc/<pid>/mem`; `ptrace` is not used (§2.1–2.2).
+
+This holds for every rooted device the same way: with an unlocked bootloader (full root)
+and with a locked bootloader (temporary root). The module content is identical for both
+and nothing in it depends on the bootloader state.
+
+## Where MemoryKSU writes
+
+Only these locations exist on the device (`AGENTS.md` §1.4):
+
+| Location | Owner | Content |
+|---|---|---|
+| `/data/adb/memoryksu/` | the daemon | sandbox: pid file, logs; later scripts, grants, write log |
+| `/data/adb/modules/memoryksu/` | KernelSU | the installed module (daemon binary and scripts) |
+| `/data/local/tmp/memoryksu/` | the developer | build and test artifacts only |
+
+Everything else on the device is read-only to MemoryKSU. File permissions inside the
+sandbox are `0700 root:root`; module files get the permissions and SELinux label KernelSU
+assigns (`u:object_r:system_file:s0`, the daemon `0755`).
+
+## What the build enforces
+
+`./build.sh` ends with `verify.sh`, which fails whenever the module zip or the native
+sources contain:
+
+- a reference to `reboot`, `fastboot`, `dd`, `flash_image`, `/dev/block`, `mount`,
+  `umount`, `chcon`, `setenforce`, a policy-loading tool, or `ptrace`;
+- a bare `stop`/`start` line (Android's soft-reboot commands);
+- an absolute path outside the three locations above (plus `/dev/null` and
+  `/system/bin/sh`, which are only read or executed);
+- a file the module does not consist of, or one that `REPO_LAYOUT.md` does not list.
+
+So a change that breaks one of these rules cannot be built into a module.
+
+## Disable, uninstall, undo
+
+| Action in the KernelSU manager | Immediately | At the next boot or KernelSU soft reboot |
+|---|---|---|
+| **Disable** | the daemon notices the `disable` flag within 2 seconds and exits; every script stops | KernelSU skips the module |
+| **Enable** (after disable) | nothing runs until the daemon is started again: open the WebUI, tap the module's **Action** button, or run `memk-sud start` as root | `service.sh` starts the daemon |
+| **Uninstall** | the daemon notices the `remove` flag within 2 seconds and exits | `uninstall.sh` stops anything left and **deletes `/data/adb/memoryksu/`**, then KernelSU deletes the module |
+| **Undo uninstall** (before the reboot) | nothing to do: the sandbox was kept | — |
+
+**Uninstalling deletes the sandbox.** Installed scripts, permission grants, the write log
+and the history live there; copy anything you want to keep out of
+`/data/adb/memoryksu/` before you reboot after uninstalling.
+
+After an uninstall nothing of MemoryKSU remains on the device: no files outside the three
+locations were ever created, nothing is mounted, no injected code is left running, and no
+system setting was changed. A full reboot is never required for cleanup — it is only the
+moment KernelSU picks an uninstall up.
+
+## Why the module cannot cause a boot loop
+
+MemoryKSU does not participate in boot: its `post-fs-data.sh` creates one directory and
+sets its mode, which is all it does in a blocking boot stage; the daemon starts in the
+non-blocking `late_start` stage and is not part of `zygote` or `system_server`. If it ever
+fails, it logs why and exits; Android boots regardless. KernelSU's own
+[safe mode](https://kernelsu.org/guide/rescue-from-bootloop.html) disables the module like
+any other.
+
+## Reporting a problem
+
+Include the output of `memk-sud version` and `memk-sud status --json` (run as root) and the
+last lines of `/data/adb/memoryksu/logs/daemon.log`.
