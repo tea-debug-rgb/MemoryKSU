@@ -1,0 +1,10 @@
+# KernelSU runs every .sh through BusyBox ash and requires LF in module.prop: a CR line
+# ending breaks them. Force LF in the working tree on every platform; build.sh normalises
+# text files once more before packing and verify.sh rejects any CR in the zip.
+* text=auto eol=lf
+
+*.png binary
+*.dex binary
+*.zip binary
+*.so binary
+*.a binary

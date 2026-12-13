@@ -1,0 +1,135 @@
+# REPO_LAYOUT.md — MemoryKSU Repository Structure
+
+This is the canonical tree the agent must create and maintain (per `AGENTS.md` §6.1 —
+any structural change updates this file in the same commit).
+
+```
+MemoryKSU/
+├── AGENTS.md                  # Binding ruleset (bootloader safety, permissions, standards)
+├── PROJECT.md                 # This project's full description & spec
+├── PROMPT.md                  # Oh My Pi kickoff prompt (this file set's entry point)
+├── REPO_LAYOUT.md             # This file — the map of the repo
+├── .gitattributes            # LF everywhere in the working tree (KernelSU scripts must be LF-only)
+├── .gitignore                # build/ and dist/ are never committed (sources only)
+├── module.prop                # KernelSU module identity (id=memoryksu, name, version, author)
+│
+├── customize.sh               # Module installer: unpack, place binaries, check ABI, report
+├── service.sh                 # Boot hook: start memk-sud daemon (NOT a zygote child)
+├── post-fs-data.sh             # Early mount/sandbox prep inside the /data allowlist ONLY
+├── uninstall.sh                # Clean removal — everything outside the sandbox must be untouched
+├── action.sh                   # Optional: quick tile action from the manager
+├── hotinstall.sh               # Hot-install hook: (re)starts the daemon so an install needs no reboot
+│
+├── build.sh                   # Single reproducible entry point → dist/memoryksu-<ver>.zip
+├── verify.sh                  # Post-build sanity: zip layout, module.prop, no stray artifacts
+│
+├── jni/                        # ── C++ back-end (the whole native side) ──
+│   ├── Android.mk             # ndk-build description (no CMakeLists.txt: the NDK's make is the only build tool)
+│   ├── Application.mk          # arm64-v8a, libc++, release
+│   ├── daemon/                 # memk-sud: entry, supervisor loop, zygote-reboot resilience
+│   │   ├── main.cpp
+│   │   ├── version.h            # MEMK_VERSION — must equal `version=` in module.prop
+│   │   ├── supervisor.cpp/.h    # PID/liveness watch of front-end host; auto re-inject (M5)
+│   │   └── state.cpp/.h         # persist-to-sandbox, restore after soft reboot
+│   ├── log/                   # File logger shared by every daemon component (M0)
+│   │   └── log.cpp/.h
+│   ├── util/                  # Small shared helpers (M0)
+│   │   └── format.cpp/.h       # printf-style formatting with compile-time checked format strings
+│   ├── mem/                    # Memory core (M1)
+│   │   ├── vmem.cpp/.h          # process_vm_readv / process_vm_writev
+│   │   ├── procmem.cpp/.h       # /proc/<pid>/mem + /proc/<pid>/maps parsing
+│   │   └── regions.cpp/.h       # region enumeration, address→region lookup
+│   ├── perms/                  # Permission engine (M2) — fail-closed, root-owned store
+│   │   ├── engine.cpp/.h
+│   │   └── store.cpp/.h         # grants DB in /data/adb/memoryksu/ (§1.4 allowlist)
+│   ├── script/                 # Lua host (M2)
+│   │   ├── host.cpp/.h          # per-script sandboxed lua_State lifecycle
+│   │   ├── manifest.cpp/.h      # script manifest parse & validation
+│   │   └── scheduler.cpp/.h     # script run/stop, error surfacing to console
+│   ├── bridge/                 # Lua C bindings (M2) — every call: args check → perm check → act
+│   │   ├── bridge_mem.cpp       # mem.*, proc.*
+│   │   ├── bridge_log.cpp       # log.*
+│   │   ├── bridge_ui.cpp        # ui.* (relayed to front-end over IPC)
+│   │   ├── bridge_io.cpp        # io.* (script sandbox dir only)
+│   │   └── bridge_script.cpp     # script.*
+│   ├── ipc/                    # Unix domain socket server (single transport, all clients)
+│   │   ├── server.cpp/.h
+│   │   └── proto.h              # request/response framing shared with dex & WebUI sides
+│   ├── inject/                 # Dex front-end loader (M4)
+│   │   ├── loader.cpp/.h        # load compiled dex into privileged host process
+│   │   └── health.cpp/.h         # host liveness for supervisor
+│   └── lua54/                  # vendored official Lua 5.4 sources (from lua.org, pristine)
+│
+├── frontend/                   # ── Overlay dex front-end (public APIs only, AGENTS §3) ──
+│   ├── src/...                 # minimal Java: FloatingButtonService, MiniMenuActivity-less
+│   │                           #   mini-menu (Views), ScriptConsoleView, IPC client
+│   ├── res/                    # icons, dark theme values
+│   └── build.gradle / d8 steps # compiled to a single classes.dex consumed by jni/inject
+│
+├── webroot/                    # ── KernelSU WebUI (M3) ──
+│   ├── index.html              # dark modern shell, bottom icon tab bar
+│   ├── assets/                 # css/js (or one bundled artifact), zero third-party deps
+│   └── tabs/                   # home.js, scripts.js, console.js, history.js
+│
+├── docs/
+│   ├── Lua-API.md              # the categorized, per-function, exampled API reference (M6)
+│   ├── Permissions.md          # manifest format, grant model, examples
+│   ├── Safety.md               # bootloader policy in user-facing form + rollback/uninstall
+│   ├── Build.md                # prerequisites, build.sh usage, testing
+│   └── Architecture.md         # IPC protocol, daemon lifecycle, injection supervision
+│
+├── scripts/samples/            # Runnable reference scripts (AGENTS §6.4 — stay in sync)
+│   ├── 01-hello/               # script.lua + manifest (logs only)
+│   ├── 02-regions/             # read: list regions of a granted package
+│   └── 03-watch-value/         # read+scan+watch example (write-gated variant included)
+│
+└── tools/                      # dev helpers (adb smoke tests, zygote soft-reboot test script)
+    ├── module_zip.py           # deterministic zip packer + post-build checks (build.sh / verify.sh)
+    └── test_module_zip.py      # self-test: the post-build checks must reject broken modules
+```
+
+## Data flow at runtime
+
+```
+KernelSU boot/service.sh ─▶ memk-sud daemon ─▶ loads frontend dex ─▶ floating button
+        ▲                        │      ▲
+        │ service.sh start       │ IPC  │ memory ops (process_vm_readv, /proc/<pid>/mem)
+WebUI (manager WebView) ─────────┘      └──▶ target app (never paused, never ptraced)
+```
+
+## Build flow
+
+`./build.sh` → NDK builds `memk-sud` (arm64) + frontend compiled to `classes.dex`
++ `webroot/` + module scripts staged per KernelSU module spec → `dist/memoryksu-<ver>.zip`
+→ `./verify.sh` checks zip layout, `module.prop` fields, and that no artifact references
+anything outside the `AGENTS.md` §1.4 allowlist.
+
+## Module zip layout (`dist/memoryksu-<ver>.zip`)
+
+```
+module.prop  customize.sh  post-fs-data.sh  service.sh  hotinstall.sh  action.sh  uninstall.sh
+bin/memk-sud             arm64-v8a executable, the whole native back-end
+webroot/                 added in M3
+frontend/                added in M4
+```
+
+No `system/` directory: the module overlays and mounts nothing. `tools/module_zip.py`
+rejects every other file, so no stray artifact can ship.
+
+## Sandbox layout (`/data/adb/memoryksu/`, AGENTS.md §1.4 allowlist)
+
+```
+run/memk-sud.pid         daemon pid + single-instance lock
+logs/daemon.log          daemon log (rotates to daemon.log.1 at 1 MiB)
+scripts/                 installed scripts (M2)
+state/                   grants, write-ahead write log, persisted run state (M2)
+```
+
+## Conventions
+
+- Sources only in git — no binaries, no zips, no vendored blobs except pristine Lua 5.4.
+- Every Lua C binding mirrors its `docs/Lua-API.md` entry (same change, `AGENTS.md` §6.3).
+- Any new top-level file or directory must be added here first. `verify.sh` enforces it:
+  the build fails when something exists that this file does not list.
+- `build/` and `dist/` are generated by `build.sh` and never committed; `build/generated/`
+  holds the build-id header written by the build.

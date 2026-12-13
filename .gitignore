@@ -1,0 +1,6 @@
+# Build outputs of build.sh. Sources only: no artifact is ever committed (AGENTS.md §6.2).
+/build/
+/dist/
+
+.vscode/
+.idea/
