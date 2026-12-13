@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Self-test for tools/module_zip.py: the post-build checks must reject a bad module.
+
+Usage:
+    test_module_zip.py
+
+Packs a synthetic module (a stub arm64 ELF stands in for the daemon, so no NDK is needed),
+verifies it against a throw-away repository, and requires one rejection per rule that
+guards AGENTS.md §1/§2. Exit status 1 when an expectation fails. Runs in about a second;
+build.sh calls it after verify.sh.
+"""
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+VERSION_DEFINE_RE = re.compile(r'^#define MEMK_VERSION "([^"]*)"', re.MULTILINE)
+
+SCRIPTS = {
+    "action.sh": '"$MODDIR/bin/memk-sud" status\n',
+    "customize.sh": 'set_perm "$MODPATH/bin/memk-sud" 0 0 0755\n',
+    "hotinstall.sh": '"$MODDIR/bin/memk-sud" stop\n"$MODDIR/bin/memk-sud" start --module-dir "$MODDIR"\n',
+    "post-fs-data.sh": "mkdir -p /data/adb/memoryksu\n",
+    "service.sh": '"$MODDIR/bin/memk-sud" start --module-dir "$MODDIR"\n',
+    "uninstall.sh": "rm -rf /data/adb/memoryksu\n",
+}
+
+
+def stub_daemon():
+    """Minimal arm64 ELF header plus the interpreter string the verifier looks for."""
+    header = bytearray(64)
+    header[0:4] = b"\x7fELF"
+    header[4] = 2  # ELFCLASS64
+    header[5] = 1  # ELFDATA2LSB
+    struct.pack_into("<HH", header, 16, 3, 183)  # ET_DYN, EM_AARCH64
+    return bytes(header) + b"/system/bin/linker64\0"
+
+
+def script(body):
+    return ("#!/system/bin/sh\n" + body).encode("utf-8")
+
+
+def module_files(version):
+    files = {name: script(body) for name, body in SCRIPTS.items()}
+    prop = "id=memoryksu\nname=MemoryKSU\nversion={0}\nversionCode=1\nauthor=t\ndescription=t\n".format(version)
+    files["module.prop"] = prop.encode("utf-8")
+    files["bin/memk-sud"] = stub_daemon()
+    return files
+
+
+def replace(files, name, old, new):
+    assert old in files[name], name
+    files[name] = files[name].replace(old, new)
+
+
+def daemon_as_x86(files):
+    data = bytearray(files["bin/memk-sud"])
+    struct.pack_into("<H", data, 18, 62)  # EM_X86_64
+    files["bin/memk-sud"] = bytes(data)
+
+
+def daemon_version(repo):
+    header = (repo / "jni" / "daemon" / "version.h").read_text(encoding="utf-8")
+    match = VERSION_DEFINE_RE.search(header)
+    return match.group(1) if match else "0.0.0"
+
+
+def fake_repository(root, version):
+    """Just enough repository for verify(): a layout file and the version header."""
+    (root / "jni" / "daemon").mkdir(parents=True)
+    (root / "REPO_LAYOUT.md").write_text("# REPO_LAYOUT.md\n\njni/ daemon/ version.h\n", encoding="utf-8")
+    (root / "jni" / "daemon" / "version.h").write_text(
+        '#pragma once\n#define MEMK_VERSION "{0}"\n'.format(version), encoding="utf-8")
+    return root
+
+
+def verify_module(work, tool, repo, files):
+    stage = work / "stage"
+    for name, content in files.items():
+        target = stage / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    packed = work / "module.zip"
+    subprocess.run([sys.executable, str(tool), "pack", str(stage), str(packed)],
+                   check=True, stdout=subprocess.DEVNULL)
+    result = subprocess.run([sys.executable, str(tool), "verify", str(repo), str(packed)],
+                            capture_output=True, universal_newlines=True)
+    return result.returncode, result.stdout
+
+
+def cases(version):
+    """(name, mutation, text a rejection must contain; None when the module must pass)"""
+    return [
+        ("a valid module is accepted", lambda f: None, None),
+        ("a stray file cannot ship", lambda f: f.__setitem__("README.md", b"x\n"), "unexpected entry"),
+        ("a missing file is reported", lambda f: f.pop("service.sh"), "missing entry"),
+        ("reboot in script code", lambda f: f.__setitem__("action.sh", script("reboot\n")),
+         "forbidden operation 'reboot'"),
+        ("reboot in a comment is fine",
+         lambda f: f.__setitem__("action.sh", script("# never calls reboot\n"
+                                                     '"$MODDIR/bin/memk-sud" status # and never will\n')),
+         None),
+        ("a bare stop line restarts Android", lambda f: f.__setitem__("hotinstall.sh", script("stop\n")),
+         "restarts Android"),
+        ("a path outside the allowlist", lambda f: f.__setitem__("service.sh", script("rm -rf /data/adb/other\n")),
+         "outside the AGENTS.md §1.4 allowlist"),
+        ("the test location is inside the allowlist",
+         lambda f: f.__setitem__("service.sh", script("touch /data/local/tmp/memoryksu/x\n")), None),
+        ("versionCode must be an integer",
+         lambda f: replace(f, "module.prop", b"versionCode=1", b"versionCode=abc"), "versionCode must be an integer"),
+        ("the version must match the daemon",
+         lambda f: replace(f, "module.prop", b"version=" + version.encode("utf-8"), b"version=9.9.9"),
+         "differs from MEMK_VERSION"),
+        ("the daemon must not reference ptrace",
+         lambda f: f.__setitem__("bin/memk-sud", f["bin/memk-sud"] + b"ptrace"), "references ptrace"),
+        ("the daemon must be arm64", daemon_as_x86, "not arm64"),
+        ("the daemon must be an ELF", lambda f: f.__setitem__("bin/memk-sud", b"#!/system/bin/sh\n"), "not an ELF"),
+    ]
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    tool = here / "module_zip.py"
+    version = daemon_version(here.parent)
+    failures = 0
+    with tempfile.TemporaryDirectory() as temporary:
+        repo = fake_repository(Path(temporary) / "repo", version)
+        for index, (name, mutate, expected) in enumerate(cases(version)):
+            files = module_files(version)
+            mutate(files)
+            code, output = verify_module(Path(temporary) / "work{0}".format(index), tool, repo, files)
+            if expected is None and code != 0:
+                failures += 1
+                print("FAIL {0}: expected the module to pass:\n{1}".format(name, output.rstrip()))
+            elif expected is not None and (code == 0 or expected not in output):
+                failures += 1
+                print("FAIL {0}: expected a rejection containing {1!r}:\n{2}".format(name, expected, output.rstrip()))
+
+    if failures:
+        print("test_module_zip: {0} of {1} case(s) failed".format(failures, len(cases(version))))
+        return 1
+    print("PASS test_module_zip: {0} cases".format(len(cases(version))))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
