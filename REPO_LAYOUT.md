@@ -30,7 +30,7 @@ MemoryKSU/
 │   │   ├── main.cpp
 │   │   ├── version.h            # MEMK_VERSION — must equal `version=` in module.prop
 │   │   ├── commands.cpp/.h      # root shell commands: ps, maps, read, write, selftest (M1)
-│   │   ├── supervisor.cpp/.h    # PID/liveness watch of front-end host; auto re-inject (M5)
+│   │   ├── supervisor.cpp/.h    # daemon lifecycle and module-flag watch
 │   │   └── state.cpp/.h         # persist-to-sandbox, restore after soft reboot
 │   ├── log/                   # File logger shared by every daemon component (M0)
 │   │   └── log.cpp/.h
@@ -65,17 +65,14 @@ MemoryKSU/
 │   │   └── bridge_script.cpp/.h # script.*
 │   ├── ipc/                    # Unix domain socket server (single transport, all clients)
 │   │   └── server.cpp/.h        # root-authenticated framed argv requests and JSON responses
-│   ├── inject/                 # Dex front-end loader (M4)
-│   │   ├── loader.cpp/.h        # load compiled dex into privileged host process
-│   │   └── health.cpp/.h         # host liveness for supervisor
 │   └── lua54/                  # pristine official Lua 5.4.9 library .c/.h, built as C++
 │       └── SHA256SUMS          # per-source checksums; no edits to vendored source
 │
-├── frontend/                   # ── Overlay dex front-end (public APIs only, AGENTS §3) ──
-│   ├── src/...                 # minimal Java: FloatingButtonService, MiniMenuActivity-less
-│   │                           #   mini-menu (Views), ScriptConsoleView, IPC client
-│   ├── res/                    # icons, dark theme values
-│   └── build.gradle / d8 steps # compiled to a single classes.dex consumed by jni/inject
+├── frontend/                   # Local M4 companion draft, excluded from 0.3.0
+│   ├── AndroidManifest.xml     # draft Android declarations
+│   ├── src/                    # Java sources
+│   ├── build.sh                # experimental, outside the release build
+│   └── README.md               # status and platform references
 │
 ├── webroot/                    # ── KernelSU WebUI (M3) ──
 │   ├── index.html              # dark modern shell, bottom icon tab bar
@@ -94,7 +91,7 @@ MemoryKSU/
 │   ├── Permissions.md          # manifest format, grant model, examples
 │   ├── Safety.md               # bootloader policy in user-facing form + rollback/uninstall
 │   ├── Build.md                # prerequisites, build.sh usage, testing
-│   └── Architecture.md         # IPC protocol, daemon lifecycle, injection supervision
+│   └── Architecture.md         # IPC protocol, daemon lifecycle and M4 host decision
 │
 ├── scripts/samples/            # Runnable reference scripts (AGENTS §6.4 — stay in sync)
 │   ├── 01-hello/               # script.lua + manifest.conf (logs only)
@@ -114,16 +111,13 @@ MemoryKSU/
 ## Data flow at runtime
 
 ```
-KernelSU boot/service.sh ─▶ memk-sud daemon ─▶ loads frontend dex ─▶ floating button
-        ▲                        │      ▲
-        │ service.sh start       │ IPC  │ memory ops (process_vm_readv, /proc/<pid>/mem)
-WebUI (manager WebView) ─────────┘      └──▶ target app (never paused, never ptraced)
+KernelSU service hook ─▶ memk-sud daemon ◀── CLI ◀── KernelSU Manager WebUI
 ```
 
 ## Build flow
 
-`./build.sh` → NDK builds `memk-sud` (arm64) + frontend compiled to `classes.dex`
-+ `webroot/` + module scripts staged per KernelSU module spec → `dist/memoryksu-<ver>.zip`
+`./build.sh` → NDK builds `memk-sud` (arm64) → stage the daemon, WebUI, samples,
+license and module scripts → `dist/memoryksu-<ver>.zip`
 → `./verify.sh` checks zip layout, `module.prop` fields, and that no artifact references
 anything outside the `AGENTS.md` §1.4 allowlist.
 
@@ -135,7 +129,6 @@ bin/memk-sud             arm64-v8a executable, the whole native back-end
 licenses/Lua.txt        Lua redistribution notice
 samples/                runnable manifest.conf + script.lua pairs (not auto-enabled)
 webroot/                 added in M3
-frontend/                added in M4
 ```
 
 No `system/` directory: the module overlays and mounts nothing. `tools/module_zip.py`

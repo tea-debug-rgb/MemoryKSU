@@ -1,6 +1,6 @@
 # Architecture — MemoryKSU
 
-> Status: **M3 (KernelSU WebUI)**. Everything marked *planned* is intent, not code.
+> Version 0.3.0 ships M3 (KernelSU WebUI). M4 remains a design and local draft.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components
@@ -13,8 +13,8 @@
 | Lua 5.4 host, manifests, permission engine, Lua bindings | `jni/script`, `jni/perms`, `jni/bridge`, `jni/lua54` | M2 | implemented; UI delivery remains M4 |
 | IPC server and wire protocol | `jni/ipc` | M2 | root-only administrative transport |
 | WebUI | `webroot/` | M3 | Home / Scripts / Console / History, native KernelSU bridge |
-| Overlay dex front-end and its loader | `frontend/`, `jni/inject` | M4 | planned |
-| Zygote soft-reboot resilience | `jni/daemon/supervisor.*`, `jni/daemon/state.*` | M5 | planned |
+| Android overlay companion | `frontend/` | M4 | unreleased draft, excluded from the module |
+| Zygote soft-reboot resilience | `jni/daemon/supervisor.*`, companion service | M5 | planned and requires actual device restart test |
 
 ## Module layout
 
@@ -33,9 +33,9 @@ uninstall.sh       stops the daemon, removes the sandbox
 bin/memk-sud       arm64 PIE executable: the whole native back-end
 ```
 
-`webroot/` (M3) and `frontend/` (M4) are added when they exist. The module ships no
-`system/` directory, so nothing is overlaid onto any partition, nothing is mounted and no
-metamodule is required. `tools/module_zip.py` rejects any other file in the zip.
+The module includes `webroot/`, samples and the Lua license. The archive verifier rejects
+`frontend/` and APK filenames anywhere in the ZIP. The module ships no `system/` directory
+and requires no mounts or metamodule.
 
 ## Sandbox
 
@@ -60,7 +60,7 @@ state/writes.log   write-ahead log: intent and outcome of every memory write
 | Boot, late_start service stage | `service.sh` | `memk-sud start --module-dir "$MODDIR"` |
 | Install or update with hot install | `customize.sh` → `hotinstall.sh` | `memk-sud stop`, then `start` |
 | Manager "Action" button | `action.sh` | `memk-sud status`; `start` when it is not running |
-| KernelSU soft reboot (`ksud soft-reboot`) | `service.sh` runs again | daemon already up → no-op (M5 adds front-end re-injection) |
+| KernelSU soft reboot (`ksud soft-reboot`) | `service.sh` runs again | start is idempotent. M5 recovery remains unverified. |
 
 Hot install is requested by `customize.sh` when the installer exports
 `KSU_HAS_HOT_INSTALL=true` ([contract](https://kernelsu.org/guide/module.html#hot-install),
@@ -133,8 +133,7 @@ Each connection carries one request and one response:
 - `run` starts asynchronously. `show` reports running/error/console; `list` omits consoles.
 - Control commands are serialized, VMs run concurrently, store checks are mutex-protected.
 
-No request string is executed as a shell command. M3's bridge invokes the CLI as root;
-M4's front-end will use the same transport.
+The WebUI bridge invokes the CLI as root. The daemon treats each request as data.
 
 Primary IPC contracts: [unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html),
 [socket(2)](https://man7.org/linux/man-pages/man2/socket.2.html),
@@ -387,26 +386,19 @@ at v3.3.2 (the manager version on the reference device):
 
 The official wrapper is the npm package [`kernelsu`](https://www.npmjs.com/package/kernelsu)
 (3.3.0); it only forwards to `window.ksu`, so the WebUI can call `window.ksu` directly and
-stay free of a bundler (`AGENTS.md` §5.3). Two constraints matter for the design: `spawn`
-concatenates command and arguments **unquoted** into a shell command line, so every
-argument passed to `memk-sud` must be shell-safe; and `exec` returns only when the command
-ends, so live console output has to come from a streaming `memk-sud` subcommand through
-`spawn`.
+stay free of a bundler (`AGENTS.md` §5.3). The visible console polls for new lines using
+its run ID and cursor. Each request uses the callback form of `exec`.
 
-## Planned: IPC protocol (M2–M4)
+## Android companion app (M4 design)
 
-Not designed yet. Open points to settle with the implementer of M2: filesystem socket
-inside the sandbox (restricted by directory mode and peer-credential check) versus an
-abstract-namespace socket (no file, but no permission bits); message framing; and how the
-streaming console reaches both the WebUI (`ksu.spawn`) and the overlay front-end.
+The maintainer approved a separate Android app for the overlay. Android requires
+[`SYSTEM_ALERT_WINDOW`](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#TYPE_APPLICATION_OVERLAY)
+for an application overlay. The [KernelSU Manager 3.3.2 manifest](https://github.com/tiann/KernelSU/blob/v3.3.2/manager/app/src/main/AndroidManifest.xml)
+omits that permission. The public [DEX class loader](https://developer.android.com/reference/dalvik/system/InMemoryDexClassLoader)
+loads classes in the calling process. The design rules out injection into System UI or other apps.
 
-## Planned: dex front-end loading and supervision (M4–M5)
-
-`AGENTS.md` §3.2 fixes the approach — a compiled dex loaded into a privileged host process
-that uses public `TYPE_APPLICATION_OVERLAY` APIs — and forbids redesigning it without a
-written decision record. The concrete loading mechanism (which host process, which public
-means of loading) is **not decided**; it needs research against primary sources and the
-maintainer's approval before any code is written.
+Version 0.3.0 has no companion installer. Module removal leaves Android packages alone.
+The local draft has no verified build, device test or package ownership lifecycle.
 
 ## API and syscall register (`AGENTS.md` §5.5)
 

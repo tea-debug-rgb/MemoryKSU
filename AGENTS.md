@@ -34,13 +34,23 @@ for device-info detection, and only read-only.
 - `/data/adb/memoryksu/` — module sandbox: scripts, manifests, logs, state
 - `/data/adb/modules/memoryksu/` — the installed module itself (managed by KernelSU)
 - `/data/local/tmp/memoryksu/` — build/test artifacts only
+- `/data/app/` entries assigned by Android Package Manager to `com.memoryksu.companion`
+  (for example `/data/app/~~*/com.memoryksu.companion-*/`) — companion APK and package-managed
+  runtime artifacts only. The module may install/update this package only from an explicit
+  user action in its WebUI; module uninstall removes it through Package Manager.
+- `/data/user/0/com.memoryksu.companion/` — Android-managed private package lifecycle data
+  for the primary user. The app must not persist scripts, grants, memory contents, or history
+  here; Package Manager removes this directory when the companion is uninstalled.
 
 Everything else is read-only by default. Any new writable path requires a written change to
-this section first.
+this section first. The two companion-package entries above are the maintainer-approved M4
+exception; no other app package, user profile, or `/data/app` path is writable.
 
 1.5. **Uninstallability.** Uninstalling the module must restore the device to its prior
 state: no residue outside the allowlist, no lingering system modifications, no injected
-code left running.
+code left running. The module uninstall hook removes its `com.memoryksu.companion` package
+through Android Package Manager; disabling the module makes the companion hide its overlay
+when the daemon stops.
 
 1.6. **No reboot- or bootloader-triggering actions.** The module never calls `reboot`,
 `fastboot`, or touches A/B slot switching. A full device reboot is a user decision, never
@@ -73,14 +83,20 @@ SDK APIs, no reflection into `@hide` framework classes, no SurfaceFlinger privat
 interfaces, no custom native-surface hacks. Rationale: cross-device compatibility is a
 project pillar; private APIs are exactly how overlay projects break between OEM builds.
 
-3.2. Only a real Android app process context can create overlays — that is why the
-front-end is a **compiled dex loaded into a privileged host process** with root-elevated
-WindowManager access, rather than a native window. Do not redesign this without a written
-decision record.
+3.2. **M4 host decision (maintainer-approved):** ship a separate, user-installed Android
+companion package `com.memoryksu.companion`. The KernelSU v3.3.2 manager does not declare
+`SYSTEM_ALERT_WINDOW`, while the public `InMemoryDexClassLoader` loads code only into the
+process that calls it; there is no public cross-process dex injection API. Do not inject
+code into System UI or another package. The companion is installed/updated only after an
+explicit WebUI action, requests overlay special access through Android Settings, and uses
+only its own application context and the public APIs in §3.1. A user separately grants this
+package KernelSU `su` access before it can administer scripts. This decision replaces the
+original in-process-host design.
 
-3.3. **The dex front-end never performs memory access itself.** All memory work happens in
-the C++ back-end daemon; the front-end talks to it over IPC only. If the front-end dies, the
-back-end keeps state and re-attaches.
+3.3. **The companion app never performs memory access itself.** It may issue bounded,
+shell-quoted `memk-sud script ...` administration commands through user-approved KernelSU
+`su`; the root-only C++ daemon remains the only process that opens targets or accesses
+memory. The front-end is a UI client, not a scripting or memory runtime.
 
 ## 4. Permission model rules (LSPosed-style, fail-closed)
 
@@ -104,7 +120,9 @@ grants imply and nothing more.
 Lua host embeds **official Lua 5.4** sources; every Lua-facing C function checks its
 arguments and permission before acting.
 
-5.2. Front-end dex: minimal Java/Kotlin, no third-party UI dependencies, single dex.
+5.2. Companion front-end: minimal Java, no third-party UI dependencies, one dex in a
+separately signed APK included in the module zip. Building requires an Android SDK and a
+maintainer-controlled signing key; never commit a key or signed artifact.
 
 5.3. WebUI: vanilla JS or a single bundled lightweight front-end; must work inside the
 KernelSU manager's WebView as-is.

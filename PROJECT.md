@@ -1,11 +1,8 @@
 # PROJECT.md — MemoryKSU Project Description
 
-**MemoryKSU** is a native, standalone KernelSU module for rooted Android devices that
-delivers professional real-time memory (RAM) inspection — read and write — through a
-Lua-based scripting framework governed by strict, user-approved permissions. It ships a
-WebUI and an on-screen floating-button front-end, with **no secondary APK the user has to
-install**: the UI front-end is a compiled dex loaded directly by the module itself, backed
-by a C++ daemon.
+**MemoryKSU** is a KernelSU module for rooted Android devices. Version 0.3.0 ships the
+C++ daemon, sandboxed Lua scripts and the KernelSU WebUI. The companion overlay remains
+an unreleased M4 design. The release contains no APK or Android package management actions.
 
 ## Why
 
@@ -19,44 +16,14 @@ fills that gap:
   `/proc/<pid>/mem` — the target app is never paused or stopped for debugging.
 - **Permissioned**: LSPosed-style per-script grants — the *user* decides which package a
   script may read, which it may write to, whether it may draw, and what it may log.
-- **Self-contained**: one module zip. Overlay UI comes from a dex the module loads into a
-  privileged process with root-elevated WindowManager access — using only the **public**
-  `TYPE_APPLICATION_OVERLAY` API, no private SurfaceFlinger/internal APIs, because
-  cross-device compatibility matters more than cleverness.
 - **Dual-root compatible**: identical module for full rooted (unlocked bootloader) and
   soft-root (locked bootloader, temporary root) users — enforced by the absolute no-boot-write
   policy in `AGENTS.md` §1.
 
 ## Architecture
 
-```
-┌────────────────────────────── KernelSU Manager ─────────────────────────────┐
-│  WebUI (webroot/, dark modern design, bottom icon bar)                      │
-│  Home · Scripts · Console · History                                         │
-└───────────────┬────────────────────────────────────────────────────────────┘
-                │ KernelSU WebUI JS bridge (root exec)
-                ▼
-┌────────────────────────── memk-sud (C++ daemon) ───────────────────────────┐
-│  • memory core      process_vm_readv/writev, /proc/<pid>/mem, /maps        │
-│  • Lua 5.4 host    sandboxed script VMs, one per running script            │
-│  • permission eng.  fail-closed checks on every capability call            │
-│  • script mgr       install/enable/disable, manifests, run lifecycle        │
-│  • logger           console ring-buffer → WebUI Console + History           │
-│  • inject/orchestr. loads dex front-end, monitors host process liveness     │
-└──────┬───────────────────────────────┬─────────────────────────────────────┘
-       │ Unix domain socket IPC         │ dex injection + supervision
-       ▼                               ▼
-┌────────────── overlay front-end (compiled dex, public APIs only) ──────────┐
-│  floating button  →  mini menu: scripts on/off with per-script read/write  │
-│                      badges, and a live script console view                │
-└─────────────────────────────────────────────────────────────────────────────┘
-       ▲
-       │ process_vm_readv / /proc/<pid>/mem (never pauses the target)
-  target apps (any PID, permission-gated)
-```
-
-Hard rules baked into the architecture: the dex front-end **never** touches memory itself —
-it is a menu and a viewport; all memory work happens in the daemon behind IPC.
+The KernelSU Manager WebUI communicates with `memk-sud` through the module CLI.
+The daemon owns Lua execution, permission decisions, memory access and audit records.
 
 ## Lua scripting framework
 
@@ -97,31 +64,23 @@ icons** (comfortable thumb reach on phones):
 The WebUI communicates with the daemon through the KernelSU WebUI bridge (verify the
 current `ksu.exec`/bridge API against KernelSU docs during M3).
 
-## Overlay front-end (dex)
+## Overlay companion app (M4 design)
 
-Only real Android app processes can create overlays via the public API — so MemoryKSU
-loads its compiled dex/apk front-end into a privileged host process with root-elevated
-WindowManager access, and from there uses **only public APIs** (`TYPE_APPLICATION_OVERLAY`,
-standard Views) to draw:
+The approved host is a separate Android app with explicit user consent. The design calls
+for a draggable button, a menu with script toggles and per-package permission badges,
+and a console for the selected script. Permission approvals stay in the WebUI. See the
+[host decision](docs/Architecture.md#android-companion-app-m4-design) for the public API constraints.
 
-- a draggable **floating button**;
-- a **mini menu** on tap: script list with on/off toggles, each script showing its
-  read/write permission badges, and a mini console for that script's live output.
-
-No private APIs, no SurfaceFlinger hacks, no native-surface rendering — see `AGENTS.md` §3.
-
-## Soft reboot (Zygote-only restart) support
+## Soft reboot resilience (M5)
 
 A zygote-only restart ("soft reboot") restarts app processes and `system_server`, but not
-the daemon (started via KernelSU's `service.sh`, outside zygote). Requirement:
-
-- The **daemon survives** and keeps script state.
-- The **front-end dies with its host process**; the daemon detects this (PID/liveness
-  watch) and **re-injects automatically**, restoring the floating button without a full
-  reboot. Target behavior: after a zygote-only soft reboot, MemoryKSU is fully operational
-  again with no user action.
-
-This is milestone M5 and must be tested against an actual zygote restart.
+the daemon started from KernelSU's `service.sh`. M5 must verify on an actual zygote restart
+that the daemon and persisted script state survive, Android's foreground-service lifecycle
+restarts or retains the companion when appropriate, and the app restores the overlay only
+when the user previously enabled it and both Android special access and KernelSU root remain
+granted. No daemon-side dex loader or cross-process injection is planned. If Android/OEM
+lifecycle policy does not restart the app service, the recovery UI and user action must be
+documented; do not silently claim automatic re-attachment.
 
 ## Supported environments
 
