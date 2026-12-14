@@ -4,7 +4,8 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <cstdlib>
+#include <cstring>
+#include <limits>
 
 #include "../util/append_file.h"
 #include "../util/format.h"
@@ -23,6 +24,13 @@ std::string procPath(pid_t pid, const char* leaf) {
 // Moves bytes through the open file until everything is done or the kernel stops serving
 // pages. Anything moved so far is reported instead of the error, like process_vm_readv does.
 ssize_t transfer(int fd, uint64_t addr, void* local, size_t len, bool write) {
+    if (len == 0) return 0;
+    const auto maximum = static_cast<uint64_t>(std::numeric_limits<off_t>::max());
+    if (len > static_cast<size_t>(std::numeric_limits<ssize_t>::max()) ||
+        addr > maximum || len - 1 > maximum - addr) {
+        errno = EOVERFLOW;
+        return -1;
+    }
     size_t done = 0;
     while (done < len) {
         const char* data = static_cast<const char*>(local) + done;
@@ -51,6 +59,11 @@ ProcMem::~ProcMem() {
 
 bool ProcMem::open(pid_t pid, ProcMem& out, std::string& error, int& err) {
     err = 0;
+    if (pid <= 0 || out.fd_ >= 0) {
+        err = pid <= 0 ? EINVAL : EBUSY;
+        error = pid <= 0 ? "pid must be positive" : "proc memory descriptor is already open";
+        return false;
+    }
     const std::string path = procPath(pid, "mem");
     const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
     if (fd < 0) {

@@ -15,6 +15,7 @@
 #include "mem/procmem.h"
 #include "mem/regions.h"
 #include "mem/selftest.h"
+#include "ipc/server.h"
 
 namespace memk {
 namespace {
@@ -177,6 +178,10 @@ int cmdSelfTest(bool json) {
         std::printf("%zu of %zu checks passed\n", result.passed, result.checks.size());
     }
     return result.passed == result.checks.size() ? 0 : 1;
+}
+
+int cmdScript(const std::vector<std::string>& args) {
+    return ipc::request(args);
 }
 
 }  // namespace memk

@@ -1,17 +1,17 @@
 # Architecture — MemoryKSU
 
-> Status: **M1 (memory core)**. Everything marked *planned* is intent, not code.
+> Status: **M2 (Lua + permission engine)**. Everything marked *planned* is intent, not code.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components
 
 | Component | Code | Milestone | State |
 |---|---|---|---|
-| Installer and boot hooks | `module.prop`, `*.sh` | M0 | written, not yet exercised on a device |
-| Daemon process: start/stop/status, single instance, module-flag watch | `jni/daemon`, `jni/log`, `jni/util` | M0 | builds; not yet run on a device |
-| Memory core: checked reads/writes, regions, process identity, write-ahead log | `jni/mem` | M1 | builds; self-test written, not yet run on a device |
-| Lua 5.4 host, manifests, permission engine, Lua bindings | `jni/script`, `jni/perms`, `jni/bridge`, `jni/lua54` | M2 | planned |
-| IPC server and wire protocol | `jni/ipc` | M2–M4 | planned |
+| Installer and boot hooks | `module.prop`, `*.sh` | M0 | hot install and hooks exercised on device |
+| Daemon process: start/stop/status, single instance, module-flag watch | `jni/daemon`, `jni/log`, `jni/util` | M0 | lifecycle exercised on device |
+| Memory core: checked reads/writes, regions, process identity, write-ahead log | `jni/mem` | M1 | round-trip helper and cross-domain reads exercised on device |
+| Lua 5.4 host, manifests, permission engine, Lua bindings | `jni/script`, `jni/perms`, `jni/bridge`, `jni/lua54` | M2 | implemented; UI delivery remains M4 |
+| IPC server and wire protocol | `jni/ipc` | M2 | root-only administrative transport |
 | WebUI | `webroot/` | M3 | planned |
 | Overlay dex front-end and its loader | `frontend/`, `jni/inject` | M4 | planned |
 | Zygote soft-reboot resilience | `jni/daemon/supervisor.*`, `jni/daemon/state.*` | M5 | planned |
@@ -48,7 +48,8 @@ logs/daemon.log    daemon log; rotated to daemon.log.1 at 1 MiB
 state/writes.log   write-ahead log: intent and outcome of every memory write
 ```
 
-`scripts/` (installed scripts) and the grants and run state under `state/` are added with M2.
+`scripts/<id>/bundle` holds installed code/manifest; `scripts/<id>/data/` holds script IO.
+`state/grants.conf` is the root-owned approval store; `run/control.sock` is administrative IPC.
 
 ## Daemon lifecycle
 
@@ -103,6 +104,63 @@ from an earlier boot is harmless. `status` and `stop` answer "is it running?" by
 take that lock (they hold it only for microseconds, hence `start` retries for 500 ms before
 reporting "already running"). The lock is taken before the fork and inherited through the
 shared open file description, so there is no window in which two daemons can start.
+
+## Lua host and script administration (M2)
+
+The daemon owns `script::Scheduler`, its root-owned permission store and all running VMs.
+CLI `memk-sud script ...` is only a socket client: scripts never run in a transient WebUI
+shell. Each run has an independent bounded heap and worker; cancellation is atomic, console
+buffers are bounded, shutdown cancels and joins workers before removing the daemon lock.
+Startup reports ready only after the permission store and IPC listener initialize.
+VMs are not auto-restarted after daemon replacement; bundles and approvals persist.
+
+Lua sources remain byte-for-byte upstream; compiling them as C++ selects documented C++
+exception unwinding instead of longjmp across binding-local C++ resources. Only safe
+libraries are registered. See [Lua API](Lua-API.md) and [Permissions](Permissions.md).
+
+### IPC framing
+
+Path `/data/adb/memoryksu/run/control.sock`, AF_UNIX/SOCK_STREAM, mode 0600.
+Both endpoints verify peer UID 0 using `SO_PEERCRED`; socket parent directory is 0700.
+Each connection carries one request and one response:
+
+- Outer frame: unsigned 32-bit **network byte order** byte length, then payload, max 2 MiB.
+- Request: network uint32 argument count (max 16), then for each argument a network uint32
+  byte length and bytes (max 4096 each, no NUL). These are the words after CLI `script`.
+- Response: UTF-8 JSON `{ok:true,data:...}` or `{ok:false,error:"..."}`.
+- Bad frames close the connection. Two-second read/write timeouts bound stalled clients.
+- `run` starts asynchronously. `show` reports running/error/console; `list` omits consoles.
+- Control commands are serialized, VMs run concurrently, store checks are mutex-protected.
+
+No request string is executed as a shell command. M3's bridge invokes the CLI as root;
+M4's front-end will use the same transport.
+
+Primary IPC contracts: [unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html),
+[socket(2)](https://man7.org/linux/man-pages/man2/socket.2.html),
+[bind(2)](https://man7.org/linux/man-pages/man2/bind.2.html),
+[listen(2)](https://man7.org/linux/man-pages/man2/listen.2.html),
+[accept4(2)](https://man7.org/linux/man-pages/man2/accept.2.html),
+[connect(2)](https://man7.org/linux/man-pages/man2/connect.2.html),
+[getsockopt(2)](https://man7.org/linux/man-pages/man2/getsockopt.2.html),
+[setsockopt(2)](https://man7.org/linux/man-pages/man2/setsockopt.2.html),
+[send/recv(2)](https://man7.org/linux/man-pages/man2/recv.2.html),
+[htonl/ntohl(3)](https://man7.org/linux/man-pages/man3/htonl.3.html).
+
+New filesystem contracts: descriptor-relative no-follow opens, mode/ownership/link checks,
+exclusive temporary files and atomic replacement:
+[open/openat](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html),
+[rename/renameat](https://pubs.opengroup.org/onlinepubs/9799919799/functions/rename.html),
+[fsync](https://pubs.opengroup.org/onlinepubs/9799919799/functions/fsync.html),
+[fchmod](https://man7.org/linux/man-pages/man2/fchmod.2.html),
+[fstat/fstatat](https://man7.org/linux/man-pages/man2/stat.2.html),
+[unlink/unlinkat](https://man7.org/linux/man-pages/man2/unlink.2.html),
+[rmdir](https://man7.org/linux/man-pages/man2/rmdir.2.html),
+[fdopendir](https://man7.org/linux/man-pages/man3/fdopendir.3.html).
+Process start time is field 22 of
+[/proc/PID/stat](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html).
+Pinned memory descriptors retain the original mm:
+[proc_mem_open/mem_rw](https://github.com/torvalds/linux/blob/master/fs/proc/base.c).
+Mappings still change concurrently; failed writes can modify a prefix, which the WAL records.
 
 ## Command line
 

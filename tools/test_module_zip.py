@@ -9,6 +9,7 @@ verifies it against a throw-away repository, and requires one rejection per rule
 guards AGENTS.md §1/§2. Exit status 1 when an expectation fails. Runs in about a second;
 build.sh calls it after verify.sh.
 """
+import hashlib
 import re
 import struct
 import subprocess
@@ -47,6 +48,7 @@ def module_files(version):
     prop = "id=memoryksu\nname=MemoryKSU\nversion={0}\nversionCode=1\nauthor=t\ndescription=t\n".format(version)
     files["module.prop"] = prop.encode("utf-8")
     files["bin/memk-sud"] = stub_daemon()
+    files["licenses/Lua.txt"] = b"Lua license\n"
     return files
 
 
@@ -75,7 +77,7 @@ def fake_repository(root, version):
     """Just enough repository for verify(): a layout file and the version header."""
     (root / "jni" / "daemon").mkdir(parents=True)
     (root / "jni" / "mem").mkdir(parents=True)
-    (root / "REPO_LAYOUT.md").write_text("# REPO_LAYOUT.md\n\njni/ daemon/ version.h mem/ core.cpp\n", encoding="utf-8")
+    (root / "REPO_LAYOUT.md").write_text("# REPO_LAYOUT.md\n\njni/ daemon/ version.h mem/ core.cpp lua54/\n", encoding="utf-8")
     (root / "jni" / "daemon" / "version.h").write_text(
         '#pragma once\n#define MEMK_VERSION "{0}"\n'.format(version), encoding="utf-8")
     return root
@@ -165,6 +167,24 @@ def main():
             elif expected is not None and (code == 0 or expected not in output):
                 failures += 1
                 print("FAIL {0}: expected a rejection containing {1!r}:\n{2}".format(name, expected, output.rstrip()))
+
+    for mutation in ("pristine", "changed", "missing-checksums"):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = fake_repository(Path(scratch) / "repo", version)
+            vendor = repo / "jni" / "lua54"
+            vendor.mkdir()
+            code = b"int library_value;\n"
+            (vendor / "lapi.c").write_bytes(code)
+            if mutation != "missing-checksums":
+                (vendor / "SHA256SUMS").write_bytes((hashlib.sha256(code).hexdigest() + "  lapi.c\n").encode("ascii"))
+            if mutation == "changed":
+                (vendor / "lapi.c").write_bytes(code + b"int altered;\n")
+            status, output = verify_module(Path(scratch) / "work", tool, repo, module_files(version))
+            expected = None if mutation == "pristine" else "vendored Lua differs" if mutation == "changed" else "SHA256SUMS is missing"
+            if (expected is None and status != 0) or (expected is not None and (status == 0 or expected not in output)):
+                failures += 1
+                print("FAIL Lua {0}: {1}".format(mutation, output.rstrip()))
+            total += 1
 
     if failures:
         print("test_module_zip: {0} of {1} case(s) failed".format(failures, total))

@@ -36,6 +36,7 @@ void printUsage(std::FILE* out) {
                  "  read <pid> <addr> <len> [--via vm|mem]   hex dump of another process's memory\n"
                  "  write <pid> <addr> <hexdigits> [--via vm|mem]  write to another process (logged first)\n"
                  "  selftest [--json]                        test the memory core on a helper process\n"
+                 "  script <list|install|show|grant|revoke|enable|disable|run|stop|reset|remove> ...  root-only daemon IPC\n"
                  "  version                                  print the version and build id\n"
                  "\n"
                  "The daemon keeps all of its state in %s.\n",
@@ -115,6 +116,13 @@ constexpr CommandSpec kCommands[] = {
 
 // 0-3: command-line mistakes, 1: the command failed.
 int dispatch(const CommandLine& cli, std::string& error) {
+    if (cli.command == "script") {
+        if (!cli.moduleDir.empty() || !cli.package.empty() || cli.accessGiven || cli.json) {
+            error = "script subcommands do not accept top-level options";
+            return 2;
+        }
+        return memk::cmdScript(cli.args);
+    }
     const CommandSpec* spec = nullptr;
     for (const CommandSpec& candidate : kCommands) {
         if (candidate.name == cli.command) spec = &candidate;

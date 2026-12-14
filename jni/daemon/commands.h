@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "mem/memory.h"
 
@@ -18,6 +19,7 @@ int cmdMaps(pid_t pid);
 int cmdRead(pid_t pid, uint64_t addr, size_t len, Access access);
 int cmdWrite(pid_t pid, uint64_t addr, std::string_view hex, Access access);
 int cmdSelfTest(bool json);
+int cmdScript(const std::vector<std::string>& args);
 
 // A command-line number: decimal, or hexadecimal with a 0x prefix. The whole text must be
 // consumed.

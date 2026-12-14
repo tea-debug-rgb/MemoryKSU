@@ -109,6 +109,8 @@ rm -rf "$ROOT/dist"
 mkdir -p "$STAGE/bin" "$ROOT/dist"
 cp module.prop customize.sh service.sh post-fs-data.sh uninstall.sh action.sh hotinstall.sh "$STAGE/"
 cp "$ROOT/build/libs/arm64-v8a/memk-sud" "$STAGE/bin/"
+cp -R "$ROOT/licenses" "$STAGE/licenses"
+cp -R "$ROOT/scripts/samples" "$STAGE/samples"
 if [ -d "$ROOT/webroot" ]; then
   cp -R "$ROOT/webroot" "$STAGE/webroot"
 fi

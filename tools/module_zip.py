@@ -25,6 +25,7 @@ from pathlib import Path
 REQUIRED_ENTRIES = (
     "action.sh",
     "bin/memk-sud",
+    "licenses/Lua.txt",
     "customize.sh",
     "hotinstall.sh",
     "module.prop",
@@ -32,10 +33,10 @@ REQUIRED_ENTRIES = (
     "service.sh",
     "uninstall.sh",
 )
-OPTIONAL_PREFIXES = ("webroot/", "frontend/")
+OPTIONAL_PREFIXES = ("webroot/", "frontend/", "samples/")
 
 # Extensions stored as text: normalised to LF when packing, CR-free when verified.
-TEXT_EXTENSIONS = {".css", ".html", ".js", ".json", ".prop", ".sh"}
+TEXT_EXTENSIONS = {".css", ".html", ".js", ".json", ".prop", ".sh", ".conf", ".lua", ".txt"}
 
 REQUIRED_PROPERTIES = ("id", "name", "version", "versionCode", "author", "description")
 MODULE_ID = "memoryksu"
@@ -175,6 +176,9 @@ def check_module_prop(data, repo):
 
 
 def check_text(name, data):
+    # Legal notice is text, never executable module code.
+    if name == "licenses/Lua.txt":
+        return [] if b"\r" not in data and data.endswith(b"\n") else ["Lua license must be LF text"]
     failures = []
     if b"\r" in data:
         failures.append("{0}: contains CR line endings (KernelSU's BusyBox ash needs LF)".format(name))

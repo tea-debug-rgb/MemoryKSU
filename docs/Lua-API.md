@@ -1,47 +1,126 @@
-# Lua API — MemoryKSU
+# Lua API — MemoryKSU (M2)
 
-> Status: **M0 (scaffold)**. No binding exists yet. Names below are the indicative names
-> from `PROJECT.md`; each function gets its final signature, permission and example in the
-> same change that adds it (`AGENTS.md` §6.3), and the complete pass is milestone M6.
+Official Lua **5.4.9**, not LuaJIT. Each run gets an independent VM in the daemon.
+A manifest requests access; root administration approves individual requests
+([Permissions](Permissions.md)). Every capability call checks the live C++ grant store.
+Errors raise Lua errors, catchable with `pcall`, except stop/deadline cancellation cannot
+be swallowed by `pcall`. A failed write can have applied a prefix: inspect the error and WAL;
+never blindly retry a write.
 
-## Runtime
+## Runtime and limits
 
-- Official **Lua 5.4**, embedded in the daemon — not LuaJIT. Planned source:
-  [lua-5.4.9.tar.gz](https://www.lua.org/ftp/lua-5.4.9.tar.gz) from lua.org
-  (sha256 `2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6`, listed at
-  <https://www.lua.org/ftp/>). Reference: <https://www.lua.org/manual/5.4/>.
-- Each script runs in its own sandboxed `lua_State`. Scripts never wait for a debugger and
-  never pause their target: memory access happens in the daemon through
-  `process_vm_readv`/`writev` and `/proc/<pid>/mem`.
-- Every call checks its arguments, then the permission, then acts. A missing grant is an
-  error returned to the script (`docs/Permissions.md`).
+- Base, table, string, math and utf8 libraries. No os, package, debug, coroutine, dofile,
+  loadfile, load, require, string.dump, metatable mutation, collectgarbage or warn.
+- `print(message)` is `log.i("print", message)`, requires `logs`, takes one string.
+- 64 MiB Lua heap per run, 30-second runtime budget, up to four concurrent runs and 32
+  installed scripts. Stop is checked every 1,000 Lua instructions and inside native loops.
+  Native standard-library operations are not preempted mid-call.
+- Address arguments: nonnegative Lua integer or strict decimal/`0x` hex string. No floating
+  addresses, signs, whitespace or NUL suffix. All lengths and PIDs must be Lua integers.
+- `mem.attach` does **not** attach a debugger or stop a process. It selects a verified
+  user-0 package process and records its start time. Every later call rechecks its identity.
+- Process discovery is metadata and needs no package grant. Reading mappings/modules does.
+- `script` functions use the implicit lifecycle permission. Sandboxed IO cannot reach
+  manifests, script code, other scripts or the grant database.
 
-## Categories
+## Process discovery
 
-| Category | Functions (indicative) | Permission |
+| Function | Returns | Permission | Minimal example |
+|---|---|---|---|
+| `proc.list()` | Array of `{pid,uid,name,package,context}` | implicit metadata | `local all = proc.list()` |
+| `proc.by_package(package)` | Same tables, filtered by verified package | implicit metadata | `local p = proc.by_package("com.android.systemui")` |
+| `proc.modules(pid)` | Distinct nonempty mapped paths | target `read` | `local modules = proc.modules(p[1].pid)` |
+
+Native processes, isolated UIDs, root targets and other Android users do not acquire a
+package grant. Shared-UID packages share an OS security principal: name+UID matching is
+not an isolation boundary between packages with the **same UID**.
+
+## Memory
+
+| Function | Returns | Permission | Minimal example |
+|---|---|---|---|
+| `mem.attach(pid)` | `true` | target `read` **or** `write` | `mem.attach(p[1].pid)` |
+| `mem.regions()` | Array of `{start,["end"],perms,path}`; addresses hex strings | selected target `read` | `local r = mem.regions()[1]` |
+| `mem.read(addr,length[,via])` | Binary Lua string; 1..1,048,576 bytes | selected target `read` | `local bytes = mem.read(r.start,16)` |
+| `mem.write(addr,bytes[,"mem"])` | `true`; binary payload 1..1,048,576 bytes | selected target `write` | `mem.write(address,string.pack("<I4",42))` |
+| `mem.scan(pattern,addr,length[,via])` | `matches,truncated`; array of ascending hex addresses | selected target `read` | `local hits,limited = mem.scan("ABC",r.start,64)` |
+
+`via` for reads/scans is `"vm"` (default, process_vm_readv) or `"mem"` (/proc/PID/mem).
+Lua writes always use a **pinned /proc/PID/mem descriptor**: exit, exec or PID reuse cannot
+redirect the write into a replacement address space. Explicit `"vm"` writes are refused;
+the root diagnostic CLI retains both low-level interfaces.
+
+Scans are literal binary matching, including NULs, not wildcard expressions. Pattern length
+1..4,096; scan range 1..16,777,216 bytes. Matches may overlap and cross the 64 KiB read
+boundary. The first 1,024 matches are returned; `truncated=true` means a 1,025th was found
+and the rest of the range was not scanned. An unreadable portion raises an error, never a
+silently skipped page. Adjacent reads are not an atomic snapshot of changing memory.
+
+The full range must pass the maps permission preflight. Since the target keeps running,
+a concurrent remap/protection change can still produce a short transfer after that check.
+Read-only-map refusal is a best-effort preflight, not a way to freeze mappings.
+
+## Logging and console
+
+| Function | Permission | Example |
 |---|---|---|
-| `proc` | `proc.list()`, `proc.by_package(name)`, `proc.modules(pid)` | none |
-| `mem` | `mem.attach(pid)`, `mem.regions()`, `mem.read(addr, n)`, `mem.write(addr, data)`, `mem.scan(pattern)` | `read` / `write` per package |
-| `log` | `log.i/w/e(tag, msg)` | `logs` |
-| `ui` | `ui.toast(msg)`, `ui.notify(title, body)` | `overlay` |
-| `io` | `io.readfile`, `io.writefile` | `sandbox-io` |
-| `script` | `script.stop()`, `script.state()` | implicit |
+| `log.i(tag,message)` | `logs` | `log.i("demo","ready")` |
+| `log.w(tag,message)` | `logs` | `log.w("demo","target gone")` |
+| `log.e(tag,message)` | `logs` | `log.e("demo","cannot read")` |
 
-## Reference
+Returns no values. Tags at most 128 bytes, messages at most 4,096, no NUL. The last 256
+lines of each run are available through `script show`; daemon logs also receive them.
+Script errors always reach administration, even when the script lacks `logs`.
 
-Filled in by milestone:
+## Overlay
 
-- **M2** — the bindings above, with signature, return value, error cases and one minimal
-  example each.
-- **M4** — `ui.*` behaviour once the overlay front-end exists.
-- **M6** — full categorized pass; `scripts/samples/` kept in sync (`AGENTS.md` §6.4).
+| Function | Permission | Example |
+|---|---|---|
+| `ui.toast(message)` | `overlay` | `ui.toast("Ready")` |
+| `ui.notify(title,body)` | `overlay` | `ui.notify("Demo","Ready")` |
 
-## Samples
+In M2 these check permission and then raise **front-end unavailable**. Delivery is M4;
+no toast or notification is simulated or silently discarded.
 
-`scripts/samples/` is added with the first runnable bindings (M2):
+## Sandboxed files
 
-| Sample | Shows |
-|---|---|
-| `01-hello` | logging only |
-| `02-regions` | `read`: list the memory regions of a granted package |
-| `03-watch-value` | `read` + scan + watch, with a `write`-gated variant |
+| Function | Returns | Permission | Example |
+|---|---|---|---|
+| `io.readfile(filename)` | Binary string, at most 1 MiB | `sandbox-io` | `local s = io.readfile("value.bin")` |
+| `io.writefile(filename,data)` | `true`, atomic replacement, at most 1 MiB | `sandbox-io` | `io.writefile("value.bin","saved")` |
+
+Files live in `scripts/<id>/data/`. Filenames are 1..128 ASCII letters/digits/dot/underscore/
+hyphen, cannot start with a dot; no separators, NUL or paths. Reads reject links, special
+files and non-root-owned files. Writes replace the directory entry atomically and never
+follow a symlink. No API creates links or directories.
+
+## Script lifecycle
+
+| Function | Returns | Permission | Example |
+|---|---|---|---|
+| `script.state()` | `{name,attached,stopping}` | implicit | `local name = script.state().name` |
+| `script.stop()` | Stops the current run | implicit | `script.stop()` |
+| `script.sleep(milliseconds)` | No values, cancellable 0..10,000 ms | implicit | `script.sleep(100)` |
+
+Top-level return ends a run. Re-running creates a fresh VM; data files and grants persist,
+Lua globals do not. Daemon restart does not automatically re-run installed scripts.
+
+## Samples and sources
+
+Module `samples/` and repository `scripts/samples/` contain matching `manifest.conf` and
+`script.lua` pairs: `01-hello` (logs only), `02-regions` (read-only mappings),
+`03-watch-value` (bounded scan/watch; explicit write opt-in for an app you control).
+
+Primary Lua contracts: [manual §4 C API](https://www.lua.org/manual/5.4/manual.html#4),
+[§4.6 protected errors and C++ exceptions](https://www.lua.org/manual/5.4/manual.html#4.6),
+[lua_Alloc](https://www.lua.org/manual/5.4/manual.html#lua_Alloc),
+[lua_sethook](https://www.lua.org/manual/5.4/manual.html#lua_sethook),
+[luaL_loadbufferx](https://www.lua.org/manual/5.4/manual.html#luaL_loadbufferx),
+[lua_pcall](https://www.lua.org/manual/5.4/manual.html#lua_pcall),
+[luaL_requiref](https://www.lua.org/manual/5.4/manual.html#luaL_requiref).
+The vendored `.c`/`.h` files are unmodified from
+[lua-5.4.9.tar.gz](https://www.lua.org/ftp/lua-5.4.9.tar.gz), archive SHA256
+`2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6`
+([official checksums](https://www.lua.org/ftp/)). `jni/lua54/SHA256SUMS` pins individual
+files; the build compiles only the reachable library subset as C++, with no OS/file/package
+library linked. `licenses/Lua.txt` accompanies every module zip.

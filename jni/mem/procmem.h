@@ -12,7 +12,9 @@
 
 namespace memk {
 
-// An open /proc/<pid>/mem of one process.
+// An open /proc/<pid>/mem pins the mm_struct selected at open, not a numeric PID.
+// After exec/exit this fd never starts accessing a replacement address space.
+// https://github.com/torvalds/linux/blob/master/fs/proc/base.c (proc_mem_open, mem_rw)
 class ProcMem {
 public:
     ProcMem() = default;
@@ -22,10 +24,12 @@ public:
 
     // Opens /proc/<pid>/mem for reading and writing. Fails with `error` set and `err`
     // holding errno when the process does not exist or access is denied.
+    // `out` must not already hold an open fd.
     static bool open(pid_t pid, ProcMem& out, std::string& error, int& err);
 
     // Bytes moved, or -1 with errno set. A short count means the remote range stopped
-    // being mapped (or, for a write, writable) part-way through.
+    // being mapped part-way through. /proc/mem may force access to protected pages;
+    // callers must separately check the current maps permissions before transferring.
     ssize_t read(uint64_t addr, void* local, size_t len);
     ssize_t write(uint64_t addr, const void* local, size_t len);
 

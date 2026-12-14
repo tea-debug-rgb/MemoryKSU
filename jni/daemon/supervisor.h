@@ -21,7 +21,7 @@ inline constexpr std::chrono::seconds kSupervisorTick{2};
 
 // Runs the daemon loop in the current process. The caller must hold the lock on `pidFile`
 // and have recorded its pid in it. Returns the process exit code (0 for every planned stop).
-int runDaemonLoop(const StartOptions& options, PidFile& pidFile);
+int runDaemonLoop(const StartOptions& options, PidFile& pidFile, int readyFd = -1);
 
 // Runs the daemon in the foreground (debugging). An already running daemon is an error.
 int runForeground(const StartOptions& options);

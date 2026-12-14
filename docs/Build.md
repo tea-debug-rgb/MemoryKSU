@@ -93,10 +93,32 @@ non-KernelSU environments, non-arm64 devices and Android below 12.
 `./build.sh` cross-compiles the daemon and runs `verify.sh` plus the verifier self-test. No
 host runs the daemon itself: it is an arm64 Android executable.
 
+### M2 device regression checks
+
+Build and hot-install the module first. Then run the focused integration checks:
+
+```sh
+python tools/test_m2.py --adb <platform-tools/adb> --serial <adb-serial> --ndk <ndk-directory>
+```
+
+The helper is compiled from `tools/m2_fixture.cpp`, launched as non-root Shell, and holds
+known bytes. Lua writes target only that helper. Checks cover ungranted/approved/revoked
+capabilities, binary scans across chunk boundaries, explicit truncation, sandbox traversal
+and symlink refusals, cancellation under pcall, heap exhaustion, restart persistence,
+non-root IPC refusal and corrupt-store startup rejection. Test-owned scripts are removed.
+The corruption test stops the daemon, saves/restores its grants byte-for-byte and restarts
+it; it never touches another module or any partition. Runtime test artifacts stay under
+`/data/local/tmp/memoryksu/`.
+
+Lua source checksums are verified in addition to the native safety scan. The known pristine
+upstream sources are checksum-checked rather than treated as project code: unused OS/file/
+package standard libraries are not compiled or exposed. Samples and Lua license ship in
+every module zip.
+
 ### Device (milestone M1)
 
-Nothing has run on a device yet; the commands below are what M1 is verified with once the
-Redmi 14 Pro+ is connected. They need a root shell: `adb shell su -c '…'` triggers
+The commands below verify M1 on an arm64 device. They need a root shell:
+`adb shell su -c '…'` triggers
 KernelSU's superuser prompt once (grant it to "Shell").
 
 ```sh

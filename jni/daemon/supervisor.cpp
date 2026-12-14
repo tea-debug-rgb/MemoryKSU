@@ -22,6 +22,7 @@
 #include "../mem/process.h"
 #include "../util/format.h"
 #include "../util/json.h"
+#include "../ipc/server.h"
 #include "version.h"
 
 namespace memk {
@@ -132,9 +133,7 @@ bool moduleDeactivated(const std::string& moduleDir, std::string& reason) {
     umask(027);
     if (chdir("/") != 0) log::logf(log::Level::Warn, "chdir(\"/\") failed: %s", strerror(errno));
 
-    dprintf(readyFd, "ok %d\n", static_cast<int>(getpid()));
-    ::close(readyFd);
-    _exit(runDaemonLoop(options, pidFile));
+    _exit(runDaemonLoop(options, pidFile, readyFd));
 }
 
 // Reads the daemon's startup report from `readyFd`. Returns 0 with the daemon pid in
@@ -177,7 +176,7 @@ int awaitStartup(int readyFd, pid_t& daemonPid, std::string& error) {
 
 }  // namespace
 
-int runDaemonLoop(const StartOptions& options, PidFile& pidFile) {
+int runDaemonLoop(const StartOptions& options, PidFile& pidFile, int readyFd) {
     log::logf(log::Level::Info, "memk-sud %s (build %s) running as pid %d", MEMK_VERSION, MEMK_BUILD_ID,
               static_cast<int>(getpid()));
     if (!options.module_dir.empty()) {
@@ -187,11 +186,14 @@ int runDaemonLoop(const StartOptions& options, PidFile& pidFile) {
     log::logf(log::Level::Info, "running in SELinux context %s", processContext(getpid()).c_str());
     // Fail closed: a daemon that cannot attribute writes must not offer them.
     std::string error;
-    if (!openWriteAheadLog(error)) {
-        log::logf(log::Level::Error, "cannot open the write-ahead log: %s", error.c_str());
+    ipc::Server server;
+    if (!openWriteAheadLog(error) || !server.start(error)) {
+        log::logf(log::Level::Error, "daemon initialization failed: %s", error.c_str());
+        if (readyFd >= 0) { dprintf(readyFd, "err %s\n", error.c_str()); ::close(readyFd); }
         pidFile.remove();
         return 1;
     }
+    if (readyFd >= 0) { dprintf(readyFd, "ok %d\n", static_cast<int>(getpid())); ::close(readyFd); }
 
     sigset_t termination;
     sigemptyset(&termination);
@@ -218,6 +220,7 @@ int runDaemonLoop(const StartOptions& options, PidFile& pidFile) {
     }
 
     log::logf(log::Level::Info, "stopping: %s", reason.c_str());
+    server.stop();
     // The lock is still held, so no other process can be mid-way through `start`: removing
     // the pid file cannot race with a new daemon.
     pidFile.remove();

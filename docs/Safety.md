@@ -3,7 +3,7 @@
 This is the user-facing form of the rules in `AGENTS.md` §1 and §2. `AGENTS.md` is the
 binding text; if this page and `AGENTS.md` ever disagree, `AGENTS.md` wins.
 
-> Status: **M1 (memory core)**. The policies are final; "what the build enforces" describes
+> Status: **M2 (Lua + permission engine)**. The policies are final; "what the build enforces" describes
 > checks that exist today.
 
 ## What MemoryKSU never does
@@ -45,14 +45,17 @@ assigns (`u:object_r:system_file:s0`, the daemon `0755`).
 ## How memory writes are gated
 
 - A read or a write only happens when `/proc/<pid>/maps` shows the whole range as mapped
-  with that permission. A read-only or unmapped range is refused with the reason; nothing
-  is partially written.
+  with that permission. A read-only or unmapped range is refused before transfer. Because
+  the target stays running, concurrent remaps can still cause partial transfers; errors
+  report the partial result and the WAL records actual bytes written.
 - Every write is recorded **before** it happens in `/data/adb/memoryksu/state/writes.log`:
   who wrote (script id once M2 exists, otherwise the command), which process and package,
   address, length and the interface used — followed by the outcome. A write whose record
   could not be saved to disk is not performed.
 - A process only counts as an app's process when its name and its uid both match the
-  package list, so no process can borrow another app's identity.
+  package list. Packages sharing a UID share the Android security principal; this is not
+  isolation between same-UID packages. Start times detect PID reuse, and Lua writes pin the
+  original address space before the final identity/grant check.
 
 ## What the build enforces
 
