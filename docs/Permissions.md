@@ -1,53 +1,98 @@
-# Permissions — MemoryKSU
+# Permissions — MemoryKSU (M2)
 
-> Status: **M0 (scaffold)**. This page fixes the contract the permission engine has to
-> meet. The manifest file format, the grant store and the WebUI dialogs are implemented
-> and documented in milestone M2; nothing here is callable yet.
+Fail closed: every Lua capability call goes through C++, checks the script's requested
+permission **and the live user approval**, then acts. Approval does not imply enabling a
+script; enabling does not approve any capability. Revocation affects the next call.
 
-## The model
+## Manifest
 
-MemoryKSU scripts get exactly the access the user granted them and nothing else. Every
-capability a script can use goes through a check in the C++ daemon on **every** call, and
-the check **fails closed**: no grant, no call — the script receives a clear error, never a
-silently degraded result (`AGENTS.md` §4.1).
+A directory supplied to `script install` contains `manifest.conf` and `script.lua`:
 
-| Who | Can | Cannot |
-|---|---|---|
-| Script | use the grants it was given | escalate, change its own or another script's grants, touch the permission store |
-| User (WebUI) | approve or deny each requested grant before a script's first run; revoke later | be bypassed by a script |
-| Daemon | enforce grants, keep the store root-owned | — |
+```ini
+name = my-inspector
+version = 1.0
+description = Reads mappings of one app
+target = com.android.systemui
+read = com.android.systemui
+capability = logs
+```
 
-## What a script declares
+Printable ASCII, LF separators, blank lines and full-line `#` comments. `name` required,
+1..64 ASCII letters/digits/dot/underscore/hyphen, not starting with dot or containing `..`.
+Version/description optional and single-use. Up to 16 distinct `target` lines; zero for a
+logs-only script. `read` and `write` each request that bit for a previously declared target
+(order independent). `capability` values: `logs`, `overlay`, `sandbox-io`, one per line.
+Unknown keys, duplicates, empty values, malformed package names or control/NUL characters
+are rejected, not ignored. Package names follow the user-0 package database.
 
-A script ships a **manifest** with (`AGENTS.md` §4.2, `PROJECT.md`):
+The manifest is not executable Lua. A script has no API to write it or its installed source.
 
-- the **target packages** it wants to work on;
-- per-package **`read`** and **`write`** grants;
-- separate **capabilities**: `overlay` (toasts and notifications), `logs` (console output),
-  `sandbox-io` (files in the script's own sandbox directory).
+## Root administration until the M3 WebUI
 
-The user approves or denies each item in the WebUI before the first run; the same
-information is shown as read/write badges in the floating mini menu.
+Commands below use the installed daemon client as root (for example inside `adb shell su`).
+The client sends argument strings over a private Unix socket, never evaluates shell code.
+Responses are JSON `{ "ok": true, "data": ... }` or `{ "ok": false, "error": ... }`.
+Exit 0 means the request was accepted; asynchronous run failures appear in `script show`.
 
-## Permission required per API category
+```sh
+D=/data/adb/modules/memoryksu/bin/memk-sud
+$D script install /data/adb/modules/memoryksu/samples/01-hello
+$D script show hello
+$D script enable hello
+$D script run hello                # run ends with a permission error: logs not approved
+$D script grant hello capability logs
+$D script run hello
+$D script show hello               # running flag, console lines, error, requests and grants
+$D script revoke hello capability logs
+$D script disable hello
+```
 
-From `PROJECT.md`; the per-function reference is `docs/Lua-API.md` once the bindings
-exist (M2).
+Package grants are separate, per operation:
 
-| Category | Examples | Gate |
-|---|---|---|
-| `proc` | `proc.list()`, `proc.by_package(name)`, `proc.modules(pid)` | none |
-| `mem` | `mem.attach(pid)`, `mem.regions()`, `mem.read(addr, n)` | `read` for the target's package |
-| `mem` | `mem.write(addr, data)` | `write` for the target's package |
-| `log` | `log.i/w/e(tag, msg)` | `logs` |
-| `ui` | `ui.toast(msg)`, `ui.notify(title, body)` | `overlay` |
-| `io` | `io.readfile` / `io.writefile` | `sandbox-io`, own sandbox directory only |
-| `script` | `script.stop()`, `script.state()` | implicit |
+```sh
+$D script install /data/adb/modules/memoryksu/samples/02-regions
+$D script grant regions com.android.systemui read
+$D script grant regions capability logs
+$D script enable regions
+$D script run regions
+```
 
-## Guarantees the engine must keep
+| Subcommand | Effect |
+|---|---|
+| `script list` | installed scripts, state and manifest/grants metadata; no console snapshots |
+| `script show <id>` | one script's metadata and latest 256 console lines |
+| `script install <directory>` | validates manifest and text-only Lua syntax; installs atomically |
+| `script grant/revoke <id> <package> read/write` | changes exactly one requested package bit |
+| `script grant/revoke <id> capability logs/overlay/sandbox-io` | changes one requested capability |
+| `script enable/disable <id>` | permits runs / revokes run permission and stops current run |
+| `script run/stop <id>` | starts an independent VM / requests cancellation and waits for it |
+| `script reset <id>` | removes approvals, disables, stops; keeps code and data |
+| `script remove <id>` | revokes approvals, stops, removes code and its sandbox files |
 
-- Runtime checks on every call, not only at load time (§4.1, §4.2).
-- No script can escalate from inside itself or modify any manifest or the permission
-  database (§4.3). The store is root-owned inside `/data/adb/memoryksu/` (§4.4).
-- Every write is attributable: script id, target package, address range and length are
-  logged **before** the write happens, in the write-ahead log inside the sandbox (§2.3).
+Unrequested grants cannot be approved. Every code replacement resets all approvals and
+leaves the script disabled; updated code never inherits consent intended for older code.
+Live Lua VMs cannot invoke the administrative IPC or obtain a shell/native socket API.
+Only root clients pass `SO_PEERCRED`; socket mode 0600 under a 0700 sandbox adds filesystem
+protection. Root administrators remain trusted and can already control device memory.
+
+## Persistence and identity
+
+- Root-owned `state/grants.conf`, **0600**, regular file, single link, no symlink components.
+  Missing file means zero approvals; malformed/unsafe file prevents daemon startup.
+- Human-readable `enabled/disabled = <id>`, `package = <id> <package> read,write`, and
+  `capability = <id> logs,sandbox-io`. Treat it as daemon-owned; use administration, not
+  manual edits. Writes use exclusive temporary files, fsync, atomic rename, directory fsync.
+  A durability error is reported, not silently accepted.
+- Installed `scripts/<id>/bundle` atomically contains a decimal manifest-byte-length line,
+  manifest bytes, then source bytes. `data/` is separate and the only script-writable area.
+- Verified package name + UID + process start time gate memory operations. Native/root,
+  isolated and non-user-0 targets are denied. Packages sharing a UID share the Android
+  security principal: a same-UID process can choose its own name. This is not stronger than
+  Android's UID isolation and is not an anti-spoof boundary within a shared UID.
+- Every memory write records script id, package, PID, address, length and interface **before**
+  the write. Partial writes are reported and their actual byte count is logged.
+- No partitions, AVB, mounts, SELinux changes or reboots. All persistence stays under
+  `/data/adb/memoryksu/`; uninstall removes it. See [Safety](Safety.md).
+
+API signatures, limits and examples: [Lua API](Lua-API.md). WebUI approval dialogs are M3;
+real overlay delivery is M4, not simulated in M2.
