@@ -51,6 +51,7 @@ MemoryKSU/
 │   │   ├── engine.cpp/.h
 │   │   └── store.cpp/.h         # grants DB in /data/adb/memoryksu/ (§1.4 allowlist)
 │   ├── script/                 # Lua host (M2)
+│   │   ├── activity.cpp/.h      # bounded persistent lifecycle/permissions journal and WAL tail
 │   │   ├── host.cpp/.h          # per-script sandboxed lua_State lifecycle
 │   │   ├── lua_include.h       # Lua C++ linkage and header wrapper
 │   │   ├── manifest.cpp/.h      # script manifest parse & validation
@@ -78,7 +79,11 @@ MemoryKSU/
 │
 ├── webroot/                    # ── KernelSU WebUI (M3) ──
 │   ├── index.html              # dark modern shell, bottom icon tab bar
-│   ├── assets/                 # css/js (or one bundled artifact), zero third-party deps
+│   ├── assets/                 # zero third-party dependencies, no external resources
+│   │   ├── api.js              # verified KernelSU exec bridge, quoting, bounded file upload
+│   │   ├── ui.js               # safe DOM, notifications and script-list state
+│   │   ├── app.js              # accessible bottom tabs and visible-only refresh lifecycle
+│   │   └── style.css           # mobile-first dark theme, dialogs, console and history
 │   └── tabs/                   # home.js, scripts.js, console.js, history.js
 │
 ├── licenses/
@@ -100,7 +105,10 @@ MemoryKSU/
     ├── module_zip.py           # deterministic zip packer + post-build checks (build.sh / verify.sh)
     ├── test_module_zip.py      # self-test: the post-build checks must reject broken modules
     ├── test_m2.py              # device-scoped Lua/permissions/IO/lifecycle regression checks
-    └── m2_fixture.cpp          # non-root controlled memory target for M2 device tests
+    ├── m2_fixture.cpp          # non-root controlled memory target for M2 device tests
+    ├── test_m3.py              # imports, stale approvals, console cursors and durable history
+    ├── test_webui.mjs          # root bridge quoting, upload boundaries and failure checks
+    └── webui_test_server.mjs   # host-only browser → actual device transport; never shipped
 ```
 
 ## Data flow at runtime
@@ -141,6 +149,7 @@ logs/daemon.log          daemon log (rotates to daemon.log.1 at 1 MiB)
 scripts/<id>/bundle      atomically installed manifest + source
 scripts/<id>/data/       files writable by that script only
 state/grants.conf        root-owned approvals, atomic replacement, 0600
+state/activity.log       bounded lifecycle/approval journal, root-only, rotates to .1
 run/control.sock         root-only daemon IPC
 state/writes.log         write-ahead log of every memory write (M1)
 state/                   grants and persisted run state (M2)

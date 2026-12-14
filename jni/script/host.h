@@ -16,6 +16,7 @@ struct ScriptContext {
     std::string sandboxDir;
     perms::Engine* engine = nullptr;
     LogSink log;
+    std::function<void(const std::string&)> permissionDenied;
     std::atomic_bool* stopRequested = nullptr;
     pid_t attached = 0;
     uint64_t attachedStart = 0;

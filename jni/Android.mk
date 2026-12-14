@@ -38,6 +38,7 @@ LOCAL_SRC_FILES := \
     mem/wal.cpp \
     perms/engine.cpp \
     perms/store.cpp \
+    script/activity.cpp \
     script/host.cpp \
     script/manifest.cpp \
     script/scheduler.cpp \

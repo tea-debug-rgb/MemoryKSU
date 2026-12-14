@@ -25,6 +25,8 @@ script::ScriptContext* context(lua_State* state) {
 }
 
 int permissionDenied(lua_State* state, const std::string& reason) {
+    auto* ctx = context(state);
+    if (ctx != nullptr && ctx->permissionDenied) ctx->permissionDenied(reason);
     return luaL_error(state, "permission denied: %s", reason.c_str());
 }
 

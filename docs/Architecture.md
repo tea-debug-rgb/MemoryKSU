@@ -1,6 +1,6 @@
 # Architecture — MemoryKSU
 
-> Status: **M2 (Lua + permission engine)**. Everything marked *planned* is intent, not code.
+> Status: **M3 (KernelSU WebUI)**. Everything marked *planned* is intent, not code.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components
@@ -12,7 +12,7 @@
 | Memory core: checked reads/writes, regions, process identity, write-ahead log | `jni/mem` | M1 | round-trip helper and cross-domain reads exercised on device |
 | Lua 5.4 host, manifests, permission engine, Lua bindings | `jni/script`, `jni/perms`, `jni/bridge`, `jni/lua54` | M2 | implemented; UI delivery remains M4 |
 | IPC server and wire protocol | `jni/ipc` | M2 | root-only administrative transport |
-| WebUI | `webroot/` | M3 | planned |
+| WebUI | `webroot/` | M3 | Home / Scripts / Console / History, native KernelSU bridge |
 | Overlay dex front-end and its loader | `frontend/`, `jni/inject` | M4 | planned |
 | Zygote soft-reboot resilience | `jni/daemon/supervisor.*`, `jni/daemon/state.*` | M5 | planned |
 
@@ -125,8 +125,9 @@ Both endpoints verify peer UID 0 using `SO_PEERCRED`; socket parent directory is
 Each connection carries one request and one response:
 
 - Outer frame: unsigned 32-bit **network byte order** byte length, then payload, max 2 MiB.
-- Request: network uint32 argument count (max 16), then for each argument a network uint32
-  byte length and bytes (max 4096 each, no NUL). These are the words after CLI `script`.
+- Request: network uint32 argument count (max 32), then for each argument a network uint32
+  byte length and bytes (max 4096 each, except `import-chunk` hex at 32768; no NUL).
+  These are the words after CLI `script`.
 - Response: UTF-8 JSON `{ok:true,data:...}` or `{ok:false,error:"..."}`.
 - Bad frames close the connection. Two-second read/write timeouts bound stalled clients.
 - `run` starts asynchronously. `show` reports running/error/console; `list` omits consoles.
@@ -161,6 +162,75 @@ Process start time is field 22 of
 Pinned memory descriptors retain the original mm:
 [proc_mem_open/mem_rw](https://github.com/torvalds/linux/blob/master/fs/proc/base.c).
 Mappings still change concurrently; failed writes can modify a prefix, which the WAL records.
+
+## KernelSU WebUI (M3)
+
+The vanilla ES-module front-end is `webroot/index.html`; no bundle step, framework, CDN or
+external network request. It uses the callback form verified against **KernelSU v3.3.2**
+(the tag's npm wrapper is **3.3.0**, not a synchronous `exec` return):
+
+```js
+ksu.exec(command, "{}", callbackName);
+// window[callbackName](exitCode, stdout, stderr)
+```
+
+`ksu.moduleInfo()` must identify `memoryksu` at its canonical module directory before any
+root command. Every argument is individually shell-quoted. The bridge has bounded timeouts
+and serialized commands; mutation failures are surfaced, never silently retried.
+CSP allows inline execution only because KernelSU dispatches callbacks with `javascript:`
+URLs. Shipped HTML has no inline scripts/handlers; all imported content and log output is
+rendered as text, never HTML.
+
+Primary sources at the exact supported tag:
+[JS wrapper](https://github.com/tiann/KernelSU/blob/v3.3.2/js/index.js),
+[wrapper version](https://github.com/tiann/KernelSU/blob/v3.3.2/js/package.json),
+[native exec/moduleInfo](https://github.com/tiann/KernelSU/blob/v3.3.2/manager/app/src/main/java/me/weishu/kernelsu/ui/webui/WebViewInterface.kt),
+[WebView setup/file chooser](https://github.com/tiann/KernelSU/blob/v3.3.2/manager/app/src/main/java/me/weishu/kernelsu/ui/webui/WebViewHelper.kt),
+[inset ownership](https://github.com/tiann/KernelSU/blob/v3.3.2/manager/app/src/main/java/me/weishu/kernelsu/ui/webui/WebUIScreen.kt),
+[module contract](https://kernelsu.org/guide/module-webui.html).
+
+### New daemon requests
+
+- `info`: daemon version/build/PID/context, script statistics and runtime limits.
+- `approve id revision capabilityMask [package=bits ...]`: atomic requested-subset approval.
+  Revisions change on reinstall/restart; a stale permission dialog cannot approve new code.
+  This preserves enablement and does not start a script.
+- `import-begin totalBytes`, `import-chunk token offset hex`, `import-finish token`,
+  `import-cancel token`: one RAM-only upload at a time, max 1,114,136 bytes, 16 KiB raw
+  chunks, exact offsets and 120-second expiry. Finish validates the complete text bundle
+  and installs disabled with all approvals cleared. No shell temp files or archive extraction.
+- `console id after runId`: sequence cursor, run identity, exact missing-line count,
+  structured timestamped lines, runtime state and errors. It reports gaps when the ring
+  overwrote unread lines; identical messages still have distinct sequence numbers.
+- `history [limit]`: recent lifecycle and permission events plus bounded current/rotated
+  WAL tails; limit 1..500. Activity persists across daemon restarts. Output is bounded;
+  `truncated` reports incomplete retention windows.
+
+`state/activity.log` stores timestamp + hex-encoded fields, root-owned 0600, durable append,
+rotation at 1 MiB with one previous generation. In-memory history keeps 500 events. Malformed
+or incomplete old records are omitted with `truncated=true`, never injected into JSON.
+Persistent denial entries are capped at eight per run; the ending event includes total
+denials, so a denied script cannot spam synchronous disk writes without bound.
+
+Only the selected visible tab polls; console requests are incremental. Hidden documents
+pause refresh and stale replies cannot update a new selection. Script-list status refresh
+is shared; history re-renders only when its data/filter changes.
+
+### Web platform and Android observation register
+
+| API | Use / primary contract |
+|---|---|
+| `Blob.arrayBuffer`, file inputs | [W3C File API](https://w3c.github.io/FileAPI/): read user-selected manifest/source; no root path inferred from filenames |
+| `TextEncoder`, fatal UTF-8 `TextDecoder` | [WHATWG Encoding](https://encoding.spec.whatwg.org/): bounded byte uploads, no encoding guessing |
+| DOM creation, textContent, events, document fragments | [DOM Standard](https://dom.spec.whatwg.org/): safe text-only rendering |
+| HTML dialog, tabs/labels, file inputs | [HTML Standard](https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element) |
+| Visibility state, timers | [Page visibility](https://html.spec.whatwg.org/multipage/interaction.html#page-visibility), [timers](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#timers) |
+| `getprop ro.boot.verifiedbootstate` (read only) | [AOSP boot-state communication](https://source.android.com/docs/security/features/verifiedboot/boot-flow#communicate-verified-boot-state-to-android); displayed as **reported**, not proof of root persistence or integrity |
+| Bounded `pread` journal tails | [POSIX pread](https://pubs.opengroup.org/onlinepubs/9799919799/functions/pread.html) |
+
+No property is changed. No manager settings are edited. The module remains identical for
+unlocked-root and locked-bootloader temporary-root setups; it does not infer a root technique
+from potentially overridden properties.
 
 ## Command line
 

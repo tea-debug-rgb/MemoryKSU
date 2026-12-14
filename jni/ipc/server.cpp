@@ -90,12 +90,13 @@ void Server::serve() {
         if (!frame(client.get(), data, false)) continue;
         std::string_view input(data);
         uint32_t count = 0;
-        if (!take(input, count) || count > 16) continue;
+        if (!take(input, count) || count > 32) continue;
         std::vector<std::string> args;
         bool valid = true;
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t length = 0;
-            if (!take(input, length) || length > input.size() || length > 4096 || input.substr(0, length).find('\0') != std::string_view::npos) { valid = false; break; }
+            const size_t limit = i == 3 && !args.empty() && args[0] == "import-chunk" ? 32768 : 4096;
+            if (!take(input, length) || length > input.size() || length > limit || input.substr(0, length).find('\0') != std::string_view::npos) { valid = false; break; }
             args.emplace_back(input.substr(0, length)); input.remove_prefix(length);
         }
         if (!valid || !input.empty()) continue;
@@ -105,6 +106,13 @@ void Server::serve() {
     }
 }
 int request(const std::vector<std::string>& args) {
+    if (args.size() > 32) { std::fputs("at most 32 command arguments\n", stderr); return 1; }
+    for (size_t i = 0; i < args.size(); ++i) {
+        const size_t limit = i == 3 && !args.empty() && args[0] == "import-chunk" ? 32768 : 4096;
+        if (args[i].size() > limit || args[i].find('\0') != std::string::npos) {
+            std::fputs("invalid command argument length or NUL byte\n", stderr); return 1;
+        }
+    }
     Fd fd(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
     if (fd.get() < 0) { std::fprintf(stderr, "socket: %s\n", strerror(errno)); return 1; }
     timeouts(fd.get());

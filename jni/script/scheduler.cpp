@@ -4,7 +4,12 @@
 #include <sys/stat.h>
 #include <charconv>
 #include <cstring>
+#include <cerrno>
+#include <algorithm>
+#include <utility>
 #include "daemon/state.h"
+#include "daemon/version.h"
+#include "mem/process.h"
 #include "log/log.h"
 #include "mem/memory.h"
 #include "util/files.h"
@@ -14,6 +19,13 @@ namespace memk::script {
 namespace {
 constexpr size_t kSourceLimit = 1u << 20;
 constexpr size_t kMaxScripts = 32;
+constexpr size_t kBundleLimit = kSourceLimit + 65560;
+constexpr size_t kConsoleBytes = 512u << 10;
+bool decimal(std::string_view text, uint64_t& value) {
+    if (text.empty()) return false;
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
+}
 std::string child(const std::string& directory, const char* name) { return directory + "/" + name; }
 Reply failure(const std::string& reason) { return {false, "{\"ok\":false,\"error\":" + jsonString(reason) + "}"}; }
 Reply success(const std::string& data = "null") { return {true, "{\"ok\":true,\"data\":" + data + "}"}; }
@@ -26,7 +38,11 @@ bool decodeBundle(const std::string& data, Manifest& manifest, std::string& sour
         error = "invalid bundle manifest length"; return false;
     }
     if (!parseManifest(std::string_view(data).substr(newline + 1, size), manifest, error)) return false;
-    source = data.substr(newline + 1 + size);
+    const std::string_view text = std::string_view(data).substr(newline + 1 + size);
+    if (text.size() > kSourceLimit || text.find('\0') != std::string_view::npos || !validUtf8(text)) {
+        error = "script source must be UTF-8 text without NUL bytes, at most 1 MiB"; return false;
+    }
+    source.assign(text);
     return true;
 }
 }
@@ -41,7 +57,9 @@ void Scheduler::shutdown() {
     for (auto& [name, entry] : entries_) { (void)name; stop(entry); }
 }
 bool Scheduler::init(std::string& error) {
-    if (!privateDirectory(kScriptsDir, error) || !store_.load(error)) return false;
+    if (!activity_.init(error) || !privateDirectory(kScriptsDir, error) || !store_.load(error)) return false;
+    session_ = std::to_string(getpid()) + "-" + std::to_string(activityMillis()) + "-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     DIR* dir = opendir(kScriptsDir);
     if (dir == nullptr) { error = "cannot enumerate installed scripts"; return false; }
     while (const dirent* item = readdir(dir)) {
@@ -59,6 +77,7 @@ bool Scheduler::init(std::string& error) {
             if (error.empty()) error = "installed bundle name does not match directory";
             closedir(dir); return false;
         }
+        entry.revision = uniqueId();
         entries_.emplace(name, std::move(entry));
     }
     closedir(dir);
@@ -67,9 +86,20 @@ bool Scheduler::init(std::string& error) {
 bool Scheduler::install(const std::string& sourceDir, std::string& error) {
     std::string manifestText, source;
     const std::string base = sourceDir + "/";
-    Manifest manifest;
     if (!readRegular(base + "manifest.conf", 65536, manifestText, error) ||
-        !parseManifest(manifestText, manifest, error) || !readRegular(base + "script.lua", kSourceLimit, source, error)) return false;
+        !readRegular(base + "script.lua", kSourceLimit, source, error)) return false;
+    const std::string bundle = std::to_string(manifestText.size()) + "\n" + manifestText + source;
+    std::string name;
+    return installBundle(bundle, name, error);
+}
+std::string Scheduler::uniqueId() { return session_ + "-" + std::to_string(++serial_); }
+bool Scheduler::installBundle(const std::string& bundle, std::string& installedName, std::string& error) {
+    Manifest manifest;
+    std::string source;
+    if (bundle.size() > kBundleLimit || !decodeBundle(bundle, manifest, source, error)) {
+        if (error.empty()) error = "bundle exceeds import limit";
+        return false;
+    }
     const auto found = entries_.find(manifest.name);
     if (found != entries_.end() && found->second.run && found->second.run->running.load()) {
         error = "stop the script before replacing it"; return false;
@@ -102,11 +132,14 @@ bool Scheduler::install(const std::string& sourceDir, std::string& error) {
     if (!privateDirectory(directory, error) || !privateDirectory(child(directory, "data"), error)) return rollback();
     // Updating code always revokes prior approvals, even when requested capabilities shrink.
     if (!store_.remove(manifest.name, error)) return rollback();
-    const std::string bundle = std::to_string(manifestText.size()) + "\n" + manifestText + source;
     if (!writeAtomic(directory, "bundle", bundle, error)) return rollback();
     if (found != entries_.end()) stop(found->second);
     const std::string name = manifest.name;
-    entries_[name] = Entry{std::move(manifest), std::move(source), {}};
+    entries_[name] = Entry{std::move(manifest), std::move(source), {}, uniqueId()};
+    installedName = name;
+    if (!activity_.record("install", name, fresh ? "installed; disabled with no approvals" : "replaced; disabled with all approvals revoked", error)) {
+        error = "bundle installed but " + error; return false;
+    }
     return true;
 }
 bool Scheduler::start(const std::string& name, std::string& error) {
@@ -118,29 +151,53 @@ bool Scheduler::start(const std::string& name, std::string& error) {
     if (!store_.grants(name).enabled) { error = "permission denied: script is not enabled by user"; return false; }
     stop(entry);
     auto run = std::make_shared<Run>();
+    run->id = uniqueId();
+    if (!activity_.record("run-start", name, "run=" + run->id, error)) return false;
     run->running.store(true);
     const Manifest manifest = entry.manifest;
     const std::string source = entry.source;
     run->worker = std::thread([this, name, manifest, source, run] {
         perms::Engine engine(name, manifest, store_);
         ScriptContext ctx;
+        uint64_t denied = 0;
         ctx.name = name;
         ctx.engine = &engine;
         ctx.stopRequested = &run->stop;
         ctx.sandboxDir = child(std::string(kScriptsDir) + "/" + name, "data");
         ctx.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        ctx.permissionDenied = [this, name, run, &denied](const std::string& reason) {
+            // Denials are security metadata, independent of the logs grant. A script
+            // can catch them in a tight pcall loop: bound durable writes per run.
+            if (++denied > 8) return;
+            std::string error;
+            if (!activity_.record("denied", name, "run=" + run->id + "; " + displayText(reason), error)) {
+                std::lock_guard<std::mutex> lock(run->mutex);
+                run->error = error;
+                run->stop.store(true);
+                log::logf(log::Level::Error, "%s", error.c_str());
+            }
+        };
         ctx.log = [run](const char* level, const std::string& tag, const std::string& message) {
             std::lock_guard<std::mutex> lock(run->mutex);
             if (run->lines.size() == 256) run->lines.pop_front();
-            run->lines.push_back(format("%s [%s] %s", level, tag.c_str(), message.c_str()));
+            run->lines.push_back({run->next++, activityMillis(), displayText(format("%s [%s] %s", level, tag.c_str(), message.c_str()), 8192)});
         };
         Host host;
         std::string reason;
         const bool ok = host.create(std::move(ctx), reason) && host.run(name, source, reason);
         if (!ok) {
             std::lock_guard<std::mutex> lock(run->mutex);
-            run->error = reason;
+            run->error = displayText(reason);
             log::logf(log::Level::Warn, "script %s ended: %s", name.c_str(), reason.c_str());
+        }
+        std::string auditError;
+        const bool stopped = run->stop.load();
+        if (!activity_.record(stopped ? "run-stop" : ok ? "run-end" : "run-error", name,
+                              "run=" + run->id + "; " + (stopped ? "stop requested; " : "") +
+                              (ok ? "completed" : displayText(reason)) + "; denied=" + std::to_string(denied), auditError)) {
+            std::lock_guard<std::mutex> lock(run->mutex);
+            run->error += (run->error.empty() ? "" : "; ") + auditError;
+            log::logf(log::Level::Error, "%s", auditError.c_str());
         }
         run->running.store(false);
     });
@@ -164,20 +221,127 @@ std::string Scheduler::describe(const std::string& name, const Entry& entry, boo
         std::lock_guard<std::mutex> lock(entry.run->mutex);
         error = entry.run->error;
         if (console) {
-            for (const auto& line : entry.run->lines) { if (lines.size() != 1) lines += ','; lines += jsonString(line); }
+            for (const auto& line : entry.run->lines) {
+                const std::string rendered = jsonString(line.text);
+                if (lines.size() + rendered.size() > kConsoleBytes) break;
+                if (lines.size() != 1) lines += ',';
+                lines += rendered;
+            }
         }
     }
     lines += ']';
-    return format("{\"name\":%s,\"version\":%s,\"description\":%s,\"enabled\":%s,\"running\":%s,"
+    return format("{\"name\":%s,\"revision\":%s,\"version\":%s,\"description\":%s,\"enabled\":%s,\"running\":%s,"
                   "\"capabilitiesRequested\":%u,\"capabilitiesGranted\":%u,\"targets\":%s,\"error\":%s,\"console\":%s}",
-                  jsonString(name).c_str(), jsonString(entry.manifest.version).c_str(), jsonString(entry.manifest.description).c_str(),
+                  jsonString(name).c_str(), jsonString(entry.revision).c_str(), jsonString(entry.manifest.version).c_str(), jsonString(entry.manifest.description).c_str(),
                   grants.enabled ? "true" : "false", entry.run && entry.run->running.load() ? "true" : "false",
                   entry.manifest.capabilities, grants.capabilities, targets.c_str(), jsonString(error).c_str(), lines.c_str());
 }
+std::string Scheduler::console(const Entry& entry, uint64_t after, const std::string& runId) {
+    if (!entry.run) return "{\"runId\":\"\",\"reset\":" + std::string(runId.empty() ? "false" : "true") +
+        ",\"cursor\":0,\"oldest\":0,\"lost\":0,\"running\":false,\"error\":\"\",\"lines\":[]}";
+    const auto& run = entry.run;
+    std::lock_guard<std::mutex> lock(run->mutex);
+    const uint64_t latest = run->next - 1;
+    const uint64_t oldest = run->lines.empty() ? run->next : run->lines.front().seq;
+    const bool reset = runId != run->id || after > latest;
+    if (reset) after = 0;
+    const uint64_t lost = after < oldest - 1 ? oldest - 1 - after : 0;
+    uint64_t cursor = reset ? oldest - 1 : after;
+    std::string lines = "[";
+    for (const auto& line : run->lines) {
+        if (line.seq <= after) continue;
+        const std::string item = "{\"seq\":" + std::to_string(line.seq) + ",\"time\":" +
+            std::to_string(line.time) + ",\"text\":" + jsonString(line.text) + "}";
+        if (lines.size() + item.size() > kConsoleBytes) break;
+        if (lines.size() != 1) lines += ',';
+        lines += item; cursor = line.seq;
+    }
+    lines += ']';
+    return "{\"runId\":" + jsonString(run->id) + ",\"reset\":" + (reset ? "true" : "false") +
+        ",\"cursor\":" + std::to_string(cursor) + ",\"oldest\":" + std::to_string(oldest) +
+        ",\"lost\":" + std::to_string(lost) + ",\"running\":" + (run->running.load() ? "true" : "false") +
+        ",\"error\":" + jsonString(run->error) + ",\"lines\":" + lines + "}";
+}
 Reply Scheduler::command(const std::vector<std::string>& args) {
+    if (!upload_.token.empty() && std::chrono::steady_clock::now() >= upload_.deadline) upload_ = {};
+    auto reply = execute(args);
+    if (reply.json.size() > (2u << 20))
+        reply = failure("response exceeds 2 MiB; use show for one script");
+    const std::string op = args.empty() ? "" : args[0];
+    const bool permission = op == "approve" || op == "grant" || op == "revoke" || op == "reset" ||
+                            op == "enable" || op == "disable" || op == "remove";
+    const bool scriptSubject = permission || op == "show" || op == "run" || op == "stop" || op == "console";
+    const std::string name = scriptSubject && args.size() > 1 && validScriptName(args[1]) ? args[1] : "";
+    if (!reply.ok || permission || op == "stop") {
+        std::string detail;
+        if (!reply.ok) detail = reply.json;
+        else {
+            for (size_t i = 2; i < args.size(); ++i) { if (!detail.empty()) detail += ' '; detail += args[i]; }
+            if (detail.empty()) detail = op == "stop" ? "stop requested" : "updated";
+        }
+        std::string error;
+        if (!activity_.record(reply.ok ? op : "denied", name, (reply.ok ? "" : op + ": ") + detail, error))
+            return failure("activity journal failure; command may already have applied: " + error);
+    }
+    return reply;
+}
+Reply Scheduler::execute(const std::vector<std::string>& args) {
     if (args.empty()) return failure("script needs list/install/show/grant/revoke/enable/disable/run/stop/reset");
     const std::string& op = args[0];
     std::string error;
+    if (args.size() > 32) return failure("at most 32 command arguments");
+    for (size_t i = 0; i < args.size(); ++i) {
+        const size_t limit = op == "import-chunk" && i == 3 ? 32768 : 4096;
+        if (args[i].size() > limit || args[i].find('\0') != std::string::npos) return failure("invalid command argument length or NUL byte");
+    }
+    if (op == "info" && args.size() == 1) {
+        size_t enabled = 0, running = 0;
+        for (const auto& [name, entry] : entries_) {
+            if (store_.grants(name).enabled) ++enabled;
+            if (entry.run && entry.run->running.load()) ++running;
+        }
+        return success("{\"version\":" + jsonString(MEMK_VERSION) + ",\"build\":" + jsonString(MEMK_BUILD_ID) +
+            ",\"pid\":" + std::to_string(getpid()) + ",\"context\":" + jsonString(processContext(getpid())) +
+            ",\"scripts\":" + std::to_string(entries_.size()) + ",\"enabled\":" + std::to_string(enabled) +
+            ",\"running\":" + std::to_string(running) +
+            ",\"limits\":{\"heapMiB\":64,\"runtimeSeconds\":30,\"maxRunning\":4,\"maxScripts\":32}}");
+    }
+    if (op == "history" && args.size() <= 2) {
+        uint64_t limit = 100;
+        if (args.size() == 2 && (!decimal(args[1], limit) || limit < 1 || limit > 500)) return failure("history limit must be 1..500");
+        std::string json;
+        return activity_.history(static_cast<size_t>(limit), json, error) ? success(json) : failure(error);
+    }
+    if (op == "import-begin" && args.size() == 2) {
+        uint64_t total = 0;
+        if (!decimal(args[1], total) || total == 0 || total > kBundleLimit) return failure("bundle total must be 1..1114136 bytes");
+        if (!upload_.token.empty()) return failure("an import is already active");
+        upload_.token = uniqueId(); upload_.total = static_cast<size_t>(total); upload_.bytes.reserve(upload_.total);
+        upload_.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+        return success("{\"token\":" + jsonString(upload_.token) + "}");
+    }
+    if (op.starts_with("import-")) {
+        if (args.size() < 2 || upload_.token.empty() || args[1] != upload_.token) return failure("unknown or expired import token");
+        if (op == "import-cancel" && args.size() == 2) { upload_ = {}; return success(); }
+        if (op == "import-chunk" && args.size() == 4) {
+            uint64_t offset = 0;
+            const auto& hex = args[3];
+            if (!decimal(args[2], offset) || offset != upload_.bytes.size() || hex.empty() || hex.size() % 2 != 0 ||
+                hex.size() > 32768 || hex.size() / 2 > upload_.total - upload_.bytes.size()) return failure("invalid import offset or chunk size");
+            const auto digit = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };
+            for (char c : hex) if (digit(c) < 0) return failure("invalid import hex");
+            for (size_t i = 0; i < hex.size(); i += 2) upload_.bytes += static_cast<char>((digit(hex[i]) << 4) | digit(hex[i + 1]));
+            return success("{\"received\":" + std::to_string(upload_.bytes.size()) + "}");
+        }
+        if (op == "import-finish") {
+            Upload pending = std::move(upload_); upload_ = {};
+            if (args.size() != 2) return failure("import-finish needs only its token");
+            if (pending.bytes.size() != pending.total) return failure("import is incomplete");
+            std::string name;
+            return installBundle(pending.bytes, name, error) ? success(describe(name, entries_.at(name))) : failure(error);
+        }
+        return failure("invalid import subcommand or arguments");
+    }
     if (op == "list" && args.size() == 1) {
         std::string out = "[";
         for (const auto& [name, entry] : entries_) { if (out.size() != 1) out += ','; out += describe(name, entry, false); }
@@ -188,6 +352,37 @@ Reply Scheduler::command(const std::vector<std::string>& args) {
     const std::string& name = args[1];
     Entry& entry = entries_.at(name);
     if (op == "show" && args.size() == 2) return success(describe(name, entry));
+    if (op == "console" && args.size() == 4) {
+        uint64_t after = 0;
+        if (!decimal(args[2], after)) return failure("console cursor must be an unsigned decimal sequence");
+        return success(console(entry, after, args[3]));
+    }
+    if (op == "approve" && args.size() >= 4 && args.size() <= 20) {
+        if (args[2] != entry.revision) return failure("stale script revision; reload before approving");
+        uint64_t capabilities = 0;
+        if (!decimal(args[3], capabilities) || (capabilities & ~static_cast<uint64_t>(entry.manifest.capabilities)) != 0)
+            return failure("approval capabilities must be a subset of manifest requests");
+        auto replacement = store_.grants(name);
+        replacement.capabilities = static_cast<unsigned>(capabilities);
+        replacement.packages.clear();
+        for (size_t i = 4; i < args.size(); ++i) {
+            const size_t equals = args[i].find('=');
+            if (equals == std::string::npos) return failure("approval target must be package=bits");
+            const std::string package = args[i].substr(0, equals);
+            uint64_t bits = 0;
+            const auto requested = entry.manifest.requested.find(package);
+            const unsigned requestedBits = requested == entry.manifest.requested.end() ? 0u : requested->second;
+            if (!validPackageName(package) || !decimal(std::string_view(args[i]).substr(equals + 1), bits) || bits > 3 ||
+                std::find(entry.manifest.targets.begin(), entry.manifest.targets.end(), package) == entry.manifest.targets.end() ||
+                (bits & ~static_cast<uint64_t>(requestedBits)) != 0 ||
+                !replacement.packages.emplace(package, static_cast<unsigned>(bits)).second)
+                return failure("invalid, duplicate or unrequested approval target");
+        }
+        for (auto it = replacement.packages.begin(); it != replacement.packages.end();) {
+            if (it->second == 0) it = replacement.packages.erase(it); else ++it;
+        }
+        return store_.setGrants(name, replacement, error) ? success(describe(name, entry)) : failure(error);
+    }
     if (op == "run" && args.size() == 2) return start(name, error) ? success() : failure(error);
     if (op == "stop" && args.size() == 2) { stop(entry); return success(describe(name, entry)); }
     if (op == "remove" && args.size() == 2) {
