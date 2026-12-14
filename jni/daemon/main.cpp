@@ -123,8 +123,9 @@ int dispatch(const CommandLine& cli, std::string& error) {
         error = "unknown command '" + cli.command + "'";
         return 2;
     }
-    const auto only = [&](bool used, const char* option) {
-        if (!used) return false;
+    // True, and sets `error`, when an option was given that this command does not accept.
+    const auto only = [&](bool accepted, bool used, const char* option) {
+        if (accepted || !used) return false;
         error = std::string(option) + " is not valid for " + std::string(cli.command);
         return true;
     };
@@ -133,8 +134,9 @@ int dispatch(const CommandLine& cli, std::string& error) {
                              cli.args.size());
         return 2;
     }
-    if (only(!cli.moduleDir.empty(), "--module-dir") || only(!cli.package.empty(), "--package") ||
-        only(cli.accessGiven, "--via") || only(cli.json, "--json")) {
+    if (only(spec->moduleDir, !cli.moduleDir.empty(), "--module-dir") ||
+        only(spec->package, !cli.package.empty(), "--package") || only(spec->via, cli.accessGiven, "--via") ||
+        only(spec->json, cli.json, "--json")) {
         return 2;
     }
 
