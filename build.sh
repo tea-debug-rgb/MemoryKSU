@@ -89,6 +89,13 @@ log "NDK      $NDK ($(sed -n 's/^Pkg.Revision *= *//p' "$NDK/source.properties")
 log "Python   $("$PYTHON" -c 'import sys; print(sys.version.split()[0])')"
 log "Version  $VERSION (build $BUILD_ID)"
 
+# Vanilla WebUI modules need no bundler. Node performs syntax checks only.
+command -v node >/dev/null 2>&1 || die "Node.js 22+ is required for WebUI syntax checks"
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' || die "Node.js 22+ is required"
+while IFS= read -r source; do
+  node --input-type=module --check < "$source"
+done < <(find "$ROOT/webroot" -name '*.js' -type f)
+
 # ---------------------------------------------------------------- native back-end
 
 rm -rf "$ROOT/build"
@@ -125,6 +132,7 @@ else
   bash "$ROOT/verify.sh" "$ZIP"
   # The checks are the safety gate: prove the gate still rejects broken modules.
   "$PYTHON" "$(native_path "$ROOT/tools/test_module_zip.py")"
+  node --test "$(native_path "$ROOT/tools/test_webui.mjs")"
 fi
 
 log "Built $ZIP ($(wc -c < "$ZIP") bytes)"

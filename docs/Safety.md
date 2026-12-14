@@ -3,7 +3,7 @@
 This is the user-facing form of the rules in `AGENTS.md` §1 and §2. `AGENTS.md` is the
 binding text; if this page and `AGENTS.md` ever disagree, `AGENTS.md` wins.
 
-> Status: **M2 (Lua + permission engine)**. The policies are final; "what the build enforces" describes
+> Status: **M3 (KernelSU WebUI)**. The policies are final; "what the build enforces" describes
 > checks that exist today.
 
 ## What MemoryKSU never does

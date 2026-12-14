@@ -19,6 +19,7 @@ import struct
 import sys
 import zipfile
 from pathlib import Path
+from html.parser import HTMLParser
 
 # Every MemoryKSU module zip contains exactly these files plus OPTIONAL_PREFIXES content.
 # Anything else is rejected, so a stray build artifact can never ship.
@@ -175,6 +176,45 @@ def check_module_prop(data, repo):
     return failures
 
 
+class WebDocument(HTMLParser):
+    """Only local static assets; all UI behavior lives in external module sources."""
+    def __init__(self):
+        super().__init__()
+        self.failures = []
+        self.script = False
+
+    def handle_starttag(self, tag, attrs):
+        self.script = tag == "script"
+        for key, value in attrs:
+            if key.lower().startswith("on"):
+                self.failures.append("inline HTML event handlers are forbidden")
+            if key in ("src", "href") and value:
+                if value.startswith("/") or ":" in value or ".." in value.split("/"):
+                    self.failures.append("WebUI assets must use module-local relative URLs")
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.script = False
+
+    def handle_data(self, data):
+        if self.script and data.strip():
+            self.failures.append("inline WebUI scripts are forbidden")
+
+
+def javascript_strings(text):
+    """Lint command literals, not DOM tag names or lifecycle identifiers."""
+    pattern = re.compile(r"""(['"`])((?:\\.|(?!\1).)*)\1""", re.DOTALL)
+    code = strip_c_comments(text)
+    literals = []
+    for match in pattern.finditer(code):
+        # el() is this WebUI's DOM factory, not a command runner. Its first argument
+        # can legitimately be the definition-description tag named 'dd'.
+        if re.search(r"\bel\(\s*$", code[max(0, match.start() - 24):match.start()]):
+            continue
+        literals.append(match.group(2))
+    return "\n".join(literals)
+
+
 def check_text(name, data):
     # Legal notice is text, never executable module code.
     if name == "licenses/Lua.txt":
@@ -189,7 +229,15 @@ def check_text(name, data):
     if not text.endswith("\n"):
         failures.append("{0}: last line has no newline".format(name))
 
-    code = text
+    if name.endswith(".html"):
+        document = WebDocument()
+        document.feed(text)
+        return failures + [name + ": " + error for error in document.failures]
+    if name.endswith(".css"):
+        if re.search(r"@import\b|url\s*\(", strip_c_comments(text), re.IGNORECASE):
+            failures.append(name + ": external CSS resources are forbidden")
+        return failures
+    code = javascript_strings(text) if name.endswith(".js") else text
     if name.endswith(".sh"):
         if not text.startswith("#!/system/bin/sh\n"):
             failures.append("{0}: must start with '#!/system/bin/sh'".format(name))
@@ -301,6 +349,8 @@ def verify(repo, module_zip):
                 failures.append("unexpected entry in the module zip: {0}".format(name))
             if name.startswith("/") or "\\" in name or ".." in name.split("/"):
                 failures.append("unsafe entry name: {0}".format(name))
+        if any(name.startswith("webroot/") for name in names) and "webroot/index.html" not in names:
+            failures.append("WebUI files require webroot/index.html")
         for name in REQUIRED_ENTRIES:
             if name not in names:
                 failures.append("missing entry in the module zip: {0}".format(name))

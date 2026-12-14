@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <!-- KernelSU delivers exec callbacks using javascript: URLs; these require unsafe-inline.
+       All untrusted content is rendered as text, never HTML. No remote resources. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>MemoryKSU</title>
+  <link rel="stylesheet" href="assets/style.css">
+  <script type="module" src="assets/app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div><p class="eyebrow">KERNELSU / SCRIPT RUNTIME</p><h1>Memory<span>KSU</span></h1></div>
+    <span id="connection" class="badge">Connecting</span>
+  </header>
+  <div id="notice" class="notice" hidden><p></p><button id="dismiss-notice" type="button" aria-label="Dismiss message">×</button></div>
+  <main>
+    <section id="home" role="tabpanel" aria-labelledby="tab-home"></section>
+    <section id="scripts" role="tabpanel" aria-labelledby="tab-scripts" hidden></section>
+    <section id="console" role="tabpanel" aria-labelledby="tab-console" hidden></section>
+    <section id="history" role="tabpanel" aria-labelledby="tab-history" hidden></section>
+  </main>
+  <nav class="bottom-nav" role="tablist" aria-label="Main navigation">
+    <button id="tab-home" type="button" role="tab" aria-selected="true" aria-controls="home" data-tab="home">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3zM9 20v-7h6v7"/></svg><span>Home</span>
+    </button>
+    <button id="tab-scripts" type="button" role="tab" aria-selected="false" aria-controls="scripts" data-tab="scripts" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-5 6 5 6m8-12 5 6-5 6m-3-15-2 18"/></svg><span>Scripts</span>
+    </button>
+    <button id="tab-console" type="button" role="tab" aria-selected="false" aria-controls="console" data-tab="console" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></svg><span>Console</span>
+    </button>
+    <button id="tab-history" type="button" role="tab" aria-selected="false" aria-controls="history" data-tab="history" tabindex="-1">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v5h5m-5 0a9 9 0 1 1 0 6m8-10v6l4 2"/></svg><span>History</span>
+    </button>
+  </nav>
+</body>
+</html>

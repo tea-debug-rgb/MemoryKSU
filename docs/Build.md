@@ -93,6 +93,35 @@ non-KernelSU environments, non-arm64 devices and Android below 12.
 `./build.sh` cross-compiles the daemon and runs `verify.sh` plus the verifier self-test. No
 host runs the daemon itself: it is an arm64 Android executable.
 
+### M3 WebUI
+
+Node.js 22+ is required for ES-module syntax and focused bridge regression checks; there
+is no npm install or frontend build dependency. `build.sh` packages the actual `webroot/`
+files and runs `node --test tools/test_webui.mjs` as well as native/module verification.
+
+After hot-installing, open KernelSU Manager → Modules → MemoryKSU → WebUI. Home displays
+the actual daemon and reported boot-state property; Scripts manages installs and approvals;
+Console follows one script's live output; History is persistent daemon activity and WAL.
+
+```sh
+python tools/test_m3.py --adb <adb> --serial <serial>
+```
+
+For browser-driven development against the **real device daemon**, the host-only helper
+serves `webroot/` and an authenticated loopback ADB transport:
+
+```sh
+node tools/webui_test_server.mjs <adb> <serial> 8765
+```
+
+It is never packaged, is not a production bridge fallback, and does not replace checking
+the page inside KernelSU's actual WebView. Testing uses normal page controls; no manager
+preferences or SELinux settings need to change. Android activity/screenshot tools are
+documented in the [ADB guide](https://developer.android.com/tools/adb). The host adapter
+uses [Node execFile + child stdin](https://nodejs.org/api/child_process.html#child_processexecfilefile-args-options-callback)
+to stream quoted commands through `adb shell -T su -c sh`, avoiding Windows' command-line
+length limit for 16 KiB hex upload chunks. Device tests refuse to overwrite existing test IDs.
+
 ### M2 device regression checks
 
 Build and hot-install the module first. Then run the focused integration checks:

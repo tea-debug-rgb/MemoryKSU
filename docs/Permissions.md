@@ -1,4 +1,4 @@
-# Permissions — MemoryKSU (M2)
+# Permissions — MemoryKSU (M3)
 
 Fail closed: every Lua capability call goes through C++, checks the script's requested
 permission **and the live user approval**, then acts. Approval does not imply enabling a
@@ -27,7 +27,24 @@ are rejected, not ignored. Package names follow the user-0 package database.
 
 The manifest is not executable Lua. A script has no API to write it or its installed source.
 
-## Root administration until the M3 WebUI
+## Approving in the WebUI
+
+Open MemoryKSU's WebUI from KernelSU Manager. In **Scripts**, choose two files
+(`manifest.conf` and `script.lua`), paste their text, or install a bundled reference script.
+Imported/replaced code starts disabled and ungranted. Open **Permissions** and review each
+package's Read RAM / Write RAM checkbox and each capability. Unchecked requests remain
+denied. **Save permissions** applies the selection atomically, without enabling or starting
+the script. A script replaced while the dialog is open requires fresh review.
+
+Then enable the script and press **Run**. **Console** shows incremental output and errors
+for the selected script; **History** shows past runs, permission changes and memory-write
+intents/results. **Disable** stops a running script. **Remove** requires confirmation and
+deletes its code, approvals and sandbox files. Closing a permission dialog without saving
+changes nothing.
+
+Root commands below remain available for administration and verification.
+
+## Root administration
 
 Commands below use the installed daemon client as root (for example inside `adb shell su`).
 The client sends argument strings over a private Unix socket, never evaluates shell code.
@@ -94,5 +111,5 @@ protection. Root administrators remain trusted and can already control device me
 - No partitions, AVB, mounts, SELinux changes or reboots. All persistence stays under
   `/data/adb/memoryksu/`; uninstall removes it. See [Safety](Safety.md).
 
-API signatures, limits and examples: [Lua API](Lua-API.md). WebUI approval dialogs are M3;
-real overlay delivery is M4, not simulated in M2.
+API signatures, limits and examples: [Lua API](Lua-API.md). The WebUI is M3;
+real overlay delivery remains M4 and is not simulated.

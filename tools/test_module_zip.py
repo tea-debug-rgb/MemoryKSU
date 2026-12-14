@@ -97,10 +97,20 @@ def verify_module(work, tool, repo, files):
     return result.returncode, result.stdout
 
 
+def valid_webui(files):
+    files["webroot/index.html"] = b'<!doctype html>\n<html><head><script type="module" src="assets/demo.js"></script></head><body></body></html>\n'
+    files["webroot/assets/demo.js"] = b'export function mount() { return el("dd", {}, "Description"); }\n'
+
+
 def cases(version):
     """(name, mutation, text a rejection must contain; None when the module must pass)"""
     return [
         ("a valid module is accepted", lambda f: None, None),
+        ("WebUI markup and lifecycle names are not shell commands", valid_webui, None),
+        ("WebUI inline handlers are rejected", lambda f: f.__setitem__("webroot/index.html", b'<button onclick="run()">x</button>\n'), "inline HTML event"),
+        ("WebUI remote assets are rejected", lambda f: f.__setitem__("webroot/index.html", b'<script src="https://example.invalid/x.js"></script>\n'), "module-local relative"),
+        ("WebUI command literals remain safety-checked", lambda f: f.__setitem__("webroot/assets/demo.js", b'ksu.exec("reboot", "{}", "cb");\n'), "forbidden operation"),
+        ("WebUI remote CSS is rejected", lambda f: f.__setitem__("webroot/assets/style.css", b'@import "https://example.invalid/x.css";\n'), "external CSS"),
         ("a stray file cannot ship", lambda f: f.__setitem__("README.md", b"x\n"), "unexpected entry"),
         ("a missing file is reported", lambda f: f.pop("service.sh"), "missing entry"),
         ("reboot in script code", lambda f: f.__setitem__("action.sh", script("reboot\n")),
