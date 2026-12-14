@@ -3,8 +3,7 @@
 This is the user-facing form of the rules in `AGENTS.md` §1 and §2. `AGENTS.md` is the
 binding text; if this page and `AGENTS.md` ever disagree, `AGENTS.md` wins.
 
-> Status: **M3 (KernelSU WebUI)**. The policies are final; "what the build enforces" describes
-> checks that exist today.
+> Version 0.3.0 includes the KernelSU WebUI. The companion remains an unreleased design.
 
 ## What MemoryKSU never does
 
@@ -36,11 +35,11 @@ Only these locations exist on the device (`AGENTS.md` §1.4):
 |---|---|---|
 | `/data/adb/memoryksu/` | the daemon | sandbox: pid file, logs; later scripts, grants, write log |
 | `/data/adb/modules/memoryksu/` | KernelSU | the installed module (daemon binary and scripts) |
-| `/data/local/tmp/memoryksu/` | the developer | build and test artifacts only |
+| `/data/local/tmp/memoryksu/` | the developer | device build and test artifacts only |
 
-Everything else on the device is read-only to MemoryKSU. File permissions inside the
-sandbox are `0700 root:root`; module files get the permissions and SELinux label KernelSU
-assigns (`u:object_r:system_file:s0`, the daemon `0755`).
+The 0.3.0 module never installs, updates or removes Android packages. Its sandbox is
+root-owned with mode `0700`. KernelSU assigns module file labels and sets the daemon
+executable to mode `0755`.
 
 ## How memory writes are gated
 
@@ -71,7 +70,9 @@ sources contain:
   `/system/bin/sh`, which are only read or executed);
 - a file the module does not consist of, or one that `REPO_LAYOUT.md` does not list.
 
-So a change that breaks one of these rules cannot be built into a module.
+The verifier rejects the draft `frontend/` tree and filenames ending in `.apk` under any
+directory, regardless of case. These checks inspect archive names and cannot identify a
+binary disguised with another extension.
 
 ## Disable, uninstall, undo
 
@@ -82,14 +83,9 @@ So a change that breaks one of these rules cannot be built into a module.
 | **Uninstall** | the daemon notices the `remove` flag within 2 seconds and exits | `uninstall.sh` stops anything left and **deletes `/data/adb/memoryksu/`**, then KernelSU deletes the module |
 | **Undo uninstall** (before the reboot) | nothing to do: the sandbox was kept | — |
 
-**Uninstalling deletes the sandbox.** Installed scripts, permission grants, the write log
-and the history live there; copy anything you want to keep out of
-`/data/adb/memoryksu/` before you reboot after uninstalling.
-
-After an uninstall nothing of MemoryKSU remains on the device: no files outside the three
-locations were ever created, nothing is mounted, no injected code is left running, and no
-system setting was changed. A full reboot is never required for cleanup — it is only the
-moment KernelSU picks an uninstall up.
+**Uninstalling deletes the sandbox.** Save any scripts, grants and history you need before
+removal. The uninstall hook stops the daemon and removes `/data/adb/memoryksu/`. Android
+apps installed separately remain on the device.
 
 ## Why the module cannot cause a boot loop
 

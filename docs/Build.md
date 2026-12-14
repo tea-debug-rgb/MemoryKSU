@@ -52,7 +52,7 @@ Implemented in `tools/module_zip.py`; one `FAIL` line per violation, exit status
 
 | Check | Rule |
 |---|---|
-| Zip content | exactly the required module files (plus `webroot/`, `frontend/` when present); no unsafe names, no duplicates, CRC intact |
+| Zip content | required module files plus `webroot/` and `samples/` only. Reject `frontend/`, APK filenames regardless of case, unsafe names, duplicate entries and CRC failures. |
 | `module.prop` | all required keys non-empty, `id=memoryksu`, integer `versionCode`, `key=value` lines only |
 | Version consistency | `module.prop` `version` equals `MEMK_VERSION` in `jni/daemon/version.h` |
 | Text files | UTF-8, LF only, trailing newline, scripts start with `#!/system/bin/sh` |

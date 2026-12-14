@@ -34,7 +34,7 @@ REQUIRED_ENTRIES = (
     "service.sh",
     "uninstall.sh",
 )
-OPTIONAL_PREFIXES = ("webroot/", "frontend/", "samples/")
+OPTIONAL_PREFIXES = ("webroot/", "samples/")
 
 # Extensions stored as text: normalised to LF when packing, CR-free when verified.
 TEXT_EXTENSIONS = {".css", ".html", ".js", ".json", ".prop", ".sh", ".conf", ".lua", ".txt"}
@@ -345,7 +345,7 @@ def verify(repo, module_zip):
         names = archive.namelist()
 
         for name in sorted(names):
-            if name not in REQUIRED_ENTRIES and not name.startswith(OPTIONAL_PREFIXES):
+            if name.lower().endswith(".apk") or (name not in REQUIRED_ENTRIES and not name.startswith(OPTIONAL_PREFIXES)):
                 failures.append("unexpected entry in the module zip: {0}".format(name))
             if name.startswith("/") or "\\" in name or ".." in name.split("/"):
                 failures.append("unsafe entry name: {0}".format(name))

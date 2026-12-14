@@ -112,6 +112,8 @@ def cases(version):
         ("WebUI command literals remain safety-checked", lambda f: f.__setitem__("webroot/assets/demo.js", b'ksu.exec("reboot", "{}", "cb");\n'), "forbidden operation"),
         ("WebUI remote CSS is rejected", lambda f: f.__setitem__("webroot/assets/style.css", b'@import "https://example.invalid/x.css";\n'), "external CSS"),
         ("a stray file cannot ship", lambda f: f.__setitem__("README.md", b"x\n"), "unexpected entry"),
+        ("unreleased companion cannot ship", lambda f: f.__setitem__("frontend/companion.apk", b"PK"), "unexpected entry"),
+        ("WebUI cannot bundle an APK", lambda f: f.__setitem__("webroot/assets/extra.APK", b"PK"), "unexpected entry"),
         ("a missing file is reported", lambda f: f.pop("service.sh"), "missing entry"),
         ("reboot in script code", lambda f: f.__setitem__("action.sh", script("reboot\n")),
          "forbidden operation 'reboot'"),
