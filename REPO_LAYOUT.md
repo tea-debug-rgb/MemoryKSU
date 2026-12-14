@@ -37,6 +37,7 @@ MemoryKSU/
 │   ├── util/                  # Small shared helpers
 │   │   ├── format.cpp/.h       # printf-style formatting with compile-time checked format strings
 │   │   ├── append_file.cpp/.h  # append-only files with rotation; whole-file reads
+│   │   ├── files.cpp/.h        # no-follow regular-file reads, private dirs, atomic replacement
 │   │   └── json.cpp/.h         # JSON string output
 │   ├── mem/                    # Memory core (M1)
 │   │   ├── memory.cpp/.h       # checked read/write entry points shared by both interfaces
@@ -51,21 +52,23 @@ MemoryKSU/
 │   │   └── store.cpp/.h         # grants DB in /data/adb/memoryksu/ (§1.4 allowlist)
 │   ├── script/                 # Lua host (M2)
 │   │   ├── host.cpp/.h          # per-script sandboxed lua_State lifecycle
+│   │   ├── lua_include.h       # Lua C++ linkage and header wrapper
 │   │   ├── manifest.cpp/.h      # script manifest parse & validation
 │   │   └── scheduler.cpp/.h     # script run/stop, error surfacing to console
 │   ├── bridge/                 # Lua C bindings (M2) — every call: args check → perm check → act
-│   │   ├── bridge_mem.cpp       # mem.*, proc.*
-│   │   ├── bridge_log.cpp       # log.*
-│   │   ├── bridge_ui.cpp        # ui.* (relayed to front-end over IPC)
-│   │   ├── bridge_io.cpp        # io.* (script sandbox dir only)
-│   │   └── bridge_script.cpp     # script.*
+│   │   ├── bridge.cpp/.h        # binding registry, pinned private ScriptContext
+│   │   ├── bridge_mem.cpp/.h    # mem.*, proc.*
+│   │   ├── bridge_log.cpp/.h    # log.*
+│   │   ├── bridge_ui.cpp/.h     # ui.* (explicit unavailable error until M4)
+│   │   ├── bridge_io.cpp/.h     # io.* (script sandbox dir only)
+│   │   └── bridge_script.cpp/.h # script.*
 │   ├── ipc/                    # Unix domain socket server (single transport, all clients)
-│   │   ├── server.cpp/.h
-│   │   └── proto.h              # request/response framing shared with dex & WebUI sides
+│   │   └── server.cpp/.h        # root-authenticated framed argv requests and JSON responses
 │   ├── inject/                 # Dex front-end loader (M4)
 │   │   ├── loader.cpp/.h        # load compiled dex into privileged host process
 │   │   └── health.cpp/.h         # host liveness for supervisor
-│   └── lua54/                  # vendored official Lua 5.4 sources (from lua.org, pristine)
+│   └── lua54/                  # pristine official Lua 5.4.9 library .c/.h, built as C++
+│       └── SHA256SUMS          # per-source checksums; no edits to vendored source
 │
 ├── frontend/                   # ── Overlay dex front-end (public APIs only, AGENTS §3) ──
 │   ├── src/...                 # minimal Java: FloatingButtonService, MiniMenuActivity-less
@@ -78,6 +81,9 @@ MemoryKSU/
 │   ├── assets/                 # css/js (or one bundled artifact), zero third-party deps
 │   └── tabs/                   # home.js, scripts.js, console.js, history.js
 │
+├── licenses/
+│   └── Lua.txt                # redistributed Lua MIT license, included in module zip
+│
 ├── docs/
 │   ├── Lua-API.md              # the categorized, per-function, exampled API reference (M6)
 │   ├── Permissions.md          # manifest format, grant model, examples
@@ -86,13 +92,15 @@ MemoryKSU/
 │   └── Architecture.md         # IPC protocol, daemon lifecycle, injection supervision
 │
 ├── scripts/samples/            # Runnable reference scripts (AGENTS §6.4 — stay in sync)
-│   ├── 01-hello/               # script.lua + manifest (logs only)
+│   ├── 01-hello/               # script.lua + manifest.conf (logs only)
 │   ├── 02-regions/             # read: list regions of a granted package
 │   └── 03-watch-value/         # read+scan+watch example (write-gated variant included)
 │
 └── tools/                      # dev helpers (adb smoke tests, zygote soft-reboot test script)
     ├── module_zip.py           # deterministic zip packer + post-build checks (build.sh / verify.sh)
-    └── test_module_zip.py      # self-test: the post-build checks must reject broken modules
+    ├── test_module_zip.py      # self-test: the post-build checks must reject broken modules
+    ├── test_m2.py              # device-scoped Lua/permissions/IO/lifecycle regression checks
+    └── m2_fixture.cpp          # non-root controlled memory target for M2 device tests
 ```
 
 ## Data flow at runtime
@@ -116,6 +124,8 @@ anything outside the `AGENTS.md` §1.4 allowlist.
 ```
 module.prop  customize.sh  post-fs-data.sh  service.sh  hotinstall.sh  action.sh  uninstall.sh
 bin/memk-sud             arm64-v8a executable, the whole native back-end
+licenses/Lua.txt        Lua redistribution notice
+samples/                runnable manifest.conf + script.lua pairs (not auto-enabled)
 webroot/                 added in M3
 frontend/                added in M4
 ```
@@ -128,7 +138,10 @@ rejects every other file, so no stray artifact can ship.
 ```
 run/memk-sud.pid         daemon pid + single-instance lock
 logs/daemon.log          daemon log (rotates to daemon.log.1 at 1 MiB)
-scripts/                 installed scripts (M2)
+scripts/<id>/bundle      atomically installed manifest + source
+scripts/<id>/data/       files writable by that script only
+state/grants.conf        root-owned approvals, atomic replacement, 0600
+run/control.sock         root-only daemon IPC
 state/writes.log         write-ahead log of every memory write (M1)
 state/                   grants and persisted run state (M2)
 ```

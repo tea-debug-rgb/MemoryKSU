@@ -13,6 +13,7 @@ verify  Checks the finished zip against the KernelSU module contract and the AGE
 
 Needs Python 3.8+ and nothing else; build.sh and verify.sh call it.
 """
+import hashlib
 import re
 import struct
 import sys
@@ -229,8 +230,25 @@ def check_daemon(data):
 def check_sources(repo):
     """The native sources must not contain the forbidden operations either."""
     failures = []
+    vendor = repo / "jni" / "lua54"
+    verified_vendor = set()
+    if vendor.exists():
+        sums = vendor / "SHA256SUMS"
+        if not sums.is_file():
+            failures.append("Lua source SHA256SUMS is missing")
+        else:
+            for line in sums.read_text(encoding="ascii").splitlines():
+                digest, name = line.split("  ", 1)
+                if Path(name).name != name or Path(name).suffix not in {".c", ".h"}:
+                    failures.append("unsafe Lua checksum entry")
+                    continue
+                source = vendor / name
+                if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+                    failures.append("vendored Lua differs from pristine source: " + name)
+                else:
+                    verified_vendor.add(source)
     for path in sorted((repo / "jni").rglob("*")):
-        if path.suffix not in NATIVE_SUFFIXES or not path.is_file():
+        if path.suffix not in NATIVE_SUFFIXES or not path.is_file() or path in verified_vendor:
             continue
         code = strip_c_comments(path.read_text(encoding="utf-8"))
         name = path.relative_to(repo).as_posix()
