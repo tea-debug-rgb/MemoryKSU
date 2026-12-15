@@ -14,6 +14,7 @@ verify  Checks the finished zip against the KernelSU module contract and the AGE
 Needs Python 3.8+ and nothing else; build.sh and verify.sh call it.
 """
 import hashlib
+import io
 import re
 import struct
 import sys
@@ -26,6 +27,7 @@ from html.parser import HTMLParser
 REQUIRED_ENTRIES = (
     "action.sh",
     "bin/memk-sud",
+    "companion/companion.apk",
     "licenses/Lua.txt",
     "customize.sh",
     "hotinstall.sh",
@@ -279,6 +281,29 @@ def check_daemon(data):
     return failures
 
 
+def check_companion(data):
+    """Structural checks; build.sh additionally verifies the signature and package identity."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as apk:
+            names = apk.namelist()
+            if len(names) != len(set(names)) or apk.testzip():
+                return ["companion APK: duplicate or corrupt entries"]
+            for name in names:
+                if name.startswith("/") or "\\" in name or ".." in name.split("/"):
+                    return ["companion APK: unsafe entry name"]
+                if name.startswith("lib/") or (name.endswith(".dex") and name != "classes.dex"):
+                    return ["companion APK: exactly one dex and no native libraries are allowed"]
+            manifest = apk.read("AndroidManifest.xml")
+            dex = apk.read("classes.dex")
+            if not manifest.startswith(b"\x03\x00\x08\x00"):
+                return ["companion APK: missing compiled Android manifest"]
+            if len(dex) < 112 or not dex.startswith(b"dex\n"):
+                return ["companion APK: invalid classes.dex"]
+    except (zipfile.BadZipFile, KeyError, OSError, RuntimeError) as error:
+        return ["companion APK: invalid archive: " + str(error)]
+    return []
+
+
 def check_sources(repo):
     """The native sources must not contain the forbidden operations either."""
     failures = []
@@ -299,8 +324,9 @@ def check_sources(repo):
                     failures.append("vendored Lua differs from pristine source: " + name)
                 else:
                     verified_vendor.add(source)
-    for path in sorted((repo / "jni").rglob("*")):
-        if path.suffix not in NATIVE_SUFFIXES or not path.is_file() or path in verified_vendor:
+    sources = list((repo / "jni").rglob("*")) + list((repo / "frontend" / "src").rglob("*.java"))
+    for path in sorted(sources):
+        if path.suffix not in NATIVE_SUFFIXES | {".java"} or not path.is_file() or path in verified_vendor:
             continue
         code = strip_c_comments(path.read_text(encoding="utf-8"))
         name = path.relative_to(repo).as_posix()
@@ -345,7 +371,7 @@ def verify(repo, module_zip):
         names = archive.namelist()
 
         for name in sorted(names):
-            if name.lower().endswith(".apk") or (name not in REQUIRED_ENTRIES and not name.startswith(OPTIONAL_PREFIXES)):
+            if (name.lower().endswith(".apk") and name != "companion/companion.apk") or (name not in REQUIRED_ENTRIES and not name.startswith(OPTIONAL_PREFIXES)):
                 failures.append("unexpected entry in the module zip: {0}".format(name))
             if name.startswith("/") or "\\" in name or ".." in name.split("/"):
                 failures.append("unsafe entry name: {0}".format(name))
@@ -364,6 +390,8 @@ def verify(repo, module_zip):
                 failures.extend(check_text(name, archive.read(name)))
         if "bin/memk-sud" in names:
             failures.extend(check_daemon(archive.read("bin/memk-sud")))
+        if "companion/companion.apk" in names:
+            failures.extend(check_companion(archive.read("companion/companion.apk")))
 
     failures.extend(check_sources(repo))
     failures.extend(check_layout(repo))

@@ -1,5 +1,5 @@
 import {command, el, button, emitChanged} from '../assets/ui.js';
-import {reportedBootState, startDaemon} from '../assets/api.js';
+import {reportedBootState, startDaemon, companionInstalled, installCompanion, openCompanion} from '../assets/api.js';
 
 export function mount(container) {
   const state = el('span', {className: 'badge'}, 'Checking');
@@ -9,6 +9,15 @@ export function mount(container) {
   const counts = [el('strong', {}, '—'), el('strong', {}, '—'), el('strong', {}, '—')];
   const boot = el('span', {}, 'Unknown');
   let bootRead = false;
+  const companion = el('p', {className: 'muted', role: 'status'}, 'Checking companion installation');
+  const install = button('Install / update companion', async () => {
+    await installCompanion();
+    companion.textContent = 'Installed. Open the companion to grant overlay access and approve KernelSU root.';
+    open.disabled = false;
+  }, 'secondary');
+  const open = button('Open companion', async () => { await openCompanion(); }, 'secondary');
+  open.disabled = true;
+  let companionRead = false;
   container.append(
     el('div', {className: 'section-title'}, el('div', {}, el('h2', {}, 'Overview'), el('p', {className: 'muted'}, 'Your scripts. Your permissions.'))),
     el('article', {className: 'card daemon-card'}, el('div', {className: 'row spread'}, el('h3', {}, 'Memory daemon'), state), version, error,
@@ -21,8 +30,12 @@ export function mount(container) {
       el('dl', {className: 'facts'}, el('dt', {}, 'Root interface'), el('dd', {}, 'KernelSU WebUI'), el('dt', {}, 'Reported boot state'), el('dd', {}, boot),
         el('dt', {}, 'Root persistence'), el('dd', {}, 'Not inferred from boot properties')),
       el('p', {className: 'muted small'}, 'Locked-bootloader temporary-root setups use the same module. Reported properties can be overridden; they are not proof of device integrity.')),
+    el('article', {className: 'card'}, el('h3', {}, 'Floating controls'), companion,
+      el('p', {className: 'muted'}, 'Install a separate MemoryKSU companion app for the floating button, script toggles and live console. Installation happens only when you tap below. Updates require the same signing key. Module uninstall removes this app.'),
+      install, open,
+      el('p', {className: 'muted small'}, 'Primary Android user only. Grant overlay access in Android Settings and root access separately in KernelSU. Script permissions are approved here, never by the companion.')),
     el('article', {className: 'card'}, el('h3', {}, 'Runtime limits'),
-      el('p', {className: 'muted'}, '64 MiB per Lua VM · 30 seconds per run · 4 concurrent scripts. Overlay delivery arrives in M4.'))
+      el('p', {className: 'muted'}, '64 MiB per Lua VM · 30 seconds per run · 4 concurrent scripts.'))
   );
   return {
     activate() {}, deactivate() {},
@@ -32,6 +45,14 @@ export function mount(container) {
       counts[2].textContent = String(scripts.filter(s => s.running).length);
     },
     async status() {
+      if (!companionRead) {
+        try {
+          const installed = await companionInstalled();
+          companion.textContent = installed ? 'Companion installed. Open it to manage floating controls.' : 'Companion not installed.';
+          open.disabled = !installed;
+          companionRead = true;
+        } catch (reason) { companion.textContent = reason.message; }
+      }
       try {
         const info = await command(['info']);
         state.textContent = 'Running'; state.className = 'badge success';

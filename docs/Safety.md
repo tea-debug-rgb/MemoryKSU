@@ -3,7 +3,8 @@
 This is the user-facing form of the rules in `AGENTS.md` §1 and §2. `AGENTS.md` is the
 binding text; if this page and `AGENTS.md` ever disagree, `AGENTS.md` wins.
 
-> Version 0.3.0 includes the KernelSU WebUI. The companion remains an unreleased design.
+> Version 0.4.0 includes a companion APK. Only an explicit WebUI action installs or updates it;
+> Android overlay access and KernelSU root access still require separate approval.
 
 ## What MemoryKSU never does
 
@@ -33,13 +34,16 @@ Only these locations exist on the device (`AGENTS.md` §1.4):
 
 | Location | Owner | Content |
 |---|---|---|
-| `/data/adb/memoryksu/` | the daemon | sandbox: pid file, logs; later scripts, grants, write log |
+| `/data/adb/memoryksu/` | the daemon | sandbox: pid file, logs, scripts, grants, history and write log |
 | `/data/adb/modules/memoryksu/` | KernelSU | the installed module (daemon binary and scripts) |
 | `/data/local/tmp/memoryksu/` | the developer | device build and test artifacts only |
+| `/data/app/` entries assigned to `com.memoryksu.companion` | Android Package Manager | companion APK and package-managed runtime artifacts only |
+| `/data/user/0/com.memoryksu.companion/` | Android | private package lifecycle data only; no persisted scripts, grants, memory contents or history |
 
-The 0.3.0 module never installs, updates or removes Android packages. Its sandbox is
-root-owned with mode `0700`. KernelSU assigns module file labels and sets the daemon
-executable to mode `0755`.
+The sandbox is root-owned with mode `0700`. KernelSU assigns module file labels and sets
+the daemon executable to mode `0755`. APK installation streams only the fixed source-built
+companion to Package Manager for user 0; it never grants Android permissions or root access.
+The app has no memory-access implementation and does not inject code into another package.
 
 ## How memory writes are gated
 
@@ -70,9 +74,11 @@ sources contain:
   `/system/bin/sh`, which are only read or executed);
 - a file the module does not consist of, or one that `REPO_LAYOUT.md` does not list.
 
-The verifier rejects the draft `frontend/` tree and filenames ending in `.apk` under any
-directory, regardless of case. These checks inspect archive names and cannot identify a
-binary disguised with another extension.
+The verifier permits exactly `companion/companion.apk`, requires a compiled manifest and
+one dex, and rejects native APK libraries, extra dex files and APKs elsewhere in the module.
+The build additionally verifies APK signatures with `apksigner` and package identity/version
+with `aapt2`. Native and companion Java sources are safety-scanned. These static checks are
+not a proof against arbitrary malicious code or a binary disguised with another extension.
 
 ## Disable, uninstall, undo
 
@@ -84,8 +90,12 @@ binary disguised with another extension.
 | **Undo uninstall** (before the reboot) | nothing to do: the sandbox was kept | — |
 
 **Uninstalling deletes the sandbox.** Save any scripts, grants and history you need before
-removal. The uninstall hook stops the daemon and removes `/data/adb/memoryksu/`. Android
-apps installed separately remain on the device.
+removal. The uninstall hook stops the daemon, removes `com.memoryksu.companion` for user 0
+through Package Manager without retaining app data, then removes `/data/adb/memoryksu/`.
+No other package is removed. If Package Manager refuses removal, the hook reports the
+failure; remove the companion from Android Settings. Disable/removal flags stop the daemon;
+the companion hides its window when its bounded health check loses access. No background
+restart or injection is used for M4; restart the floating button explicitly after recovery.
 
 ## Why the module cannot cause a boot loop
 

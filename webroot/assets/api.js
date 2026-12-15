@@ -20,13 +20,13 @@ export function moduleDirectory() {
   directory = info.moduleDir;
   return directory;
 }
-function execute(command) {
+function execute(command, timeout = 10000) {
   return new Promise((resolve, reject) => {
     const callback = '__memoryksu_' + (++sequence);
     const timer = setTimeout(() => {
       delete globalThis[callback];
       reject(new Error('Root command timed out. Refresh actual state before retrying a change.'));
-    }, 10000);
+    }, timeout);
     globalThis[callback] = (code, stdout, stderr) => {
       clearTimeout(timer);
       delete globalThis[callback];
@@ -36,8 +36,8 @@ function execute(command) {
     catch (error) { clearTimeout(timer); delete globalThis[callback]; reject(error); }
   });
 }
-function root(command) {
-  const next = queue.then(() => execute(command));
+function root(command, timeout) {
+  const next = queue.then(() => execute(command, timeout));
   queue = next.catch(() => {}); // Keep the queue usable; the caller still receives failure.
   return next;
 }
@@ -55,6 +55,35 @@ export async function startDaemon() {
   const base = moduleDirectory();
   const result = await root([[base, 'bin', 'memk-sud'].join('/'), 'start', '--module-dir', base].map(shellQuote).join(' '));
   if (result.code !== 0) throw new Error(result.stderr || result.stdout || 'Could not start daemon');
+}
+const companionPackage = 'com.memoryksu.companion';
+export async function companionInstalled() {
+  moduleDirectory();
+  const result = await root(['pm', 'path', '--user', '0', companionPackage].map(shellQuote).join(' '));
+  if (result.code !== 0 && result.stderr.trim()) throw new Error(result.stderr.trim());
+  return result.stdout.trim().startsWith('package:');
+}
+async function primaryUser() {
+  const result = await root('am get-current-user');
+  if (result.code !== 0 || result.stdout.trim() !== '0') throw new Error('The companion supports the primary Android user only. Switch to user 0 first.');
+}
+export async function installCompanion() {
+  const apk = shellQuote([moduleDirectory(), 'companion', 'companion.apk'].join('/'));
+  await primaryUser();
+  // Stream to Package Manager: system_server cannot read the root-only module directory.
+  // No positional path means stdin; some OEM option parsers reject an explicit "-".
+  const result = await root('cat ' + apk + ' | pm install -r --user 0 -S "$(wc -c < ' + apk + ')"', 60000);
+  if (result.code !== 0 || result.stdout.trim() !== 'Success') {
+    throw new Error(result.stderr.trim() || result.stdout.trim() || 'Companion installation failed. Updates require the original signing key.');
+  }
+}
+export async function openCompanion() {
+  moduleDirectory();
+  await primaryUser();
+  const result = await root(['am', 'start', '--user', '0', '-n', [companionPackage, '.MainActivity'].join('/')].map(shellQuote).join(' '));
+  if (result.code !== 0 || /\bError\b|\bException\b/.test(result.stdout + result.stderr)) {
+    throw new Error(result.stderr.trim() || result.stdout.trim() || 'Could not open companion');
+  }
 }
 export async function reportedBootState() {
   moduleDirectory();

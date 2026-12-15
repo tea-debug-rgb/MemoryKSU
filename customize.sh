@@ -40,4 +40,5 @@ else
   ui_print "- This KernelSU has no hot install; the daemon starts at the next boot"
 fi
 
+ui_print "- Companion APK included; install it explicitly from WebUI Home"
 ui_print "- Nothing is mounted and no system file is modified"

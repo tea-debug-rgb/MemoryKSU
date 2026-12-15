@@ -1,6 +1,6 @@
 # Architecture — MemoryKSU
 
-> Version 0.3.0 ships M3 (KernelSU WebUI). M4 remains a design and local draft.
+> Version 0.4.0 ships M4: WebUI plus a separate source-built companion overlay.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components
@@ -13,7 +13,7 @@
 | Lua 5.4 host, manifests, permission engine, Lua bindings | `jni/script`, `jni/perms`, `jni/bridge`, `jni/lua54` | M2 | implemented; UI delivery remains M4 |
 | IPC server and wire protocol | `jni/ipc` | M2 | root-only administrative transport |
 | WebUI | `webroot/` | M3 | Home / Scripts / Console / History, native KernelSU bridge |
-| Android overlay companion | `frontend/` | M4 | unreleased draft, excluded from the module |
+| Android overlay companion | `frontend/` | M4 | separately approved overlay app; public SDK, no injection |
 | Zygote soft-reboot resilience | `jni/daemon/supervisor.*`, companion service | M5 | planned and requires actual device restart test |
 
 ## Module layout
@@ -33,9 +33,10 @@ uninstall.sh       stops the daemon, removes the sandbox
 bin/memk-sud       arm64 PIE executable: the whole native back-end
 ```
 
-The module includes `webroot/`, samples and the Lua license. The archive verifier rejects
-`frontend/` and APK filenames anywhere in the ZIP. The module ships no `system/` directory
-and requires no mounts or metamodule.
+The module includes `webroot/`, samples, the Lua license and `companion/companion.apk`.
+The verifier rejects APKs at any other path, multiple dex files and native APK libraries.
+`build.sh` verifies the APK's signature, package identity and matching module version.
+The module ships no `system/` directory and requires no mounts or metamodule.
 
 ## Sandbox
 
@@ -80,7 +81,7 @@ daemon's standard streams point to `/dev/null` and diagnostics go to the log fil
 |---|---|
 | Module **disabled** in the manager (`disable` flag) | daemon exits within one supervisor tick (2 s); sandbox kept |
 | Module **uninstalled** in the manager (`remove` flag) | same; sandbox kept, so "Undo uninstall" loses nothing |
-| `uninstall.sh` (next boot or soft reboot) | `memk-sud stop`, then `rm -rf /data/adb/memoryksu` |
+| `uninstall.sh` (next boot or soft reboot) | `memk-sud stop`, remove only user-0 companion through Package Manager, then remove sandbox |
 | `hotinstall.sh` | `memk-sud stop`: SIGTERM, SIGKILL after 5 s |
 | `SIGTERM` / `SIGINT` | the same graceful path |
 
@@ -397,8 +398,78 @@ for an application overlay. The [KernelSU Manager 3.3.2 manifest](https://github
 omits that permission. The public [DEX class loader](https://developer.android.com/reference/dalvik/system/InMemoryDexClassLoader)
 loads classes in the calling process. The design rules out injection into System UI or other apps.
 
-Version 0.3.0 has no companion installer. Module removal leaves Android packages alone.
-The local draft has no verified build, device test or package ownership lifecycle.
+### Installation and permissions
+
+The module contains a signed one-dex APK, package `com.memoryksu.companion`, minimum API 31,
+target API 36. **Home → Install / update companion** streams exactly that APK to
+`pm install -r --user 0 -S <bytes>` with no path (stdin). No boot/installer/service hook
+installs it. The path is omitted rather than passing `-`, which the reference OEM parser
+rejects as an unknown option.
+Streaming avoids granting system_server access to the root-only module directory and
+creates no shell temporary APK. Package Manager owns package code/data lifecycle within
+the approved exception; no raw writes to `/data/app` or app-private paths occur.
+
+**Open companion** launches its setup activity. The user grants Android overlay special
+access through Settings, notification permission through Android's runtime dialog, and
+KernelSU root separately. Grants for Lua scripts remain exclusively in the WebUI.
+The build never silently creates a signing key. Retain the maintainer key to update an
+installed APK; Android rejects incompatible signatures.
+
+The app uses its application context and public `WindowManager.TYPE_APPLICATION_OVERLAY`.
+A user-started `specialUse` foreground service owns the draggable floating button/menu.
+The menu invokes bounded, individually shell-quoted `memk-sud script` commands through
+user-approved `su`; it cannot perform memory access or grant Lua permissions.
+Script metadata, console cursors and output stay in RAM, not Android private storage.
+
+### UI event transport
+
+`ScriptContext` submits checked Lua UI messages to the scheduler's RAM-only queue after
+the normal permission-engine check; the queue lock serializes submission and grant
+revocation, and live grants are checked again under that lock.
+
+| Root CLI request | Data / effect |
+|---|---|
+| `script overlay-open` | `{token}`; replace existing session and discard old output |
+| `script overlay-poll token` | `{events:[{script,kind,title,body}]}`; drain in order and renew lease |
+| `script overlay-close token` | `null`; clear matching session/output |
+
+One 15-second monotonic lease, at most 64 queued events. Message limits are 256 title bytes,
+2,048 body bytes; valid UTF-8, no NUL. No lease, queue overflow or missing grant raises an
+explicit Lua error. Success acknowledges enqueue only, not Android display. Approval
+reductions, disabling, resetting, removal and replacement purge affected script events.
+Poll drains exactly once; a broken transport can lose an accepted event, never replay it.
+Any root administrator may replace the session; root remains a trusted principal.
+
+The companion polls every two seconds expanded or four seconds collapsed. It renders
+six-second attributed output cards for `toast` and `notify`, including while collapsed.
+`notify` additionally posts an Android notification when permission/channel settings allow;
+otherwise its card explicitly reports blocked notification delivery. Notification permission
+is optional for the foreground service. The companion holds at most 64 display events and
+eight rotating notifications (60-second expiry). A later grant change cannot retract events
+already drained into the companion; daemon-queued events are purged. Daemon unavailability, root
+denial/revocation or lost Android overlay access stops the service and removes its window.
+Stop closes the session best effort; a killed app leaves only the bounded expiring lease.
+Module disable stops the daemon; the app notices on its next bounded poll. Uninstall
+force-stops/removes only this primary-user package through Package Manager, without `-k`.
+M4 does not auto-restart the app or claim zygote-restart recovery; M5 remains separate.
+
+### Android companion API register
+
+| Public API | Primary contract |
+|---|---|
+| Activity lifecycle, `startActivity`, runtime notification permission | [Activity](https://developer.android.com/reference/android/app/Activity), [notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission) |
+| `Settings.canDrawOverlays`, `ACTION_MANAGE_OVERLAY_PERMISSION` | [Settings](https://developer.android.com/reference/android/provider/Settings) |
+| `WindowManager` add/update/removeView, window metrics, overlay layout flags | [WindowManager](https://developer.android.com/reference/android/view/WindowManager), [LayoutParams](https://developer.android.com/reference/android/view/WindowManager.LayoutParams) |
+| Service lifecycle, `startForegroundService`, `startForeground`, `stopForeground`, `stopSelf` | [Service](https://developer.android.com/reference/android/app/Service), [specialUse foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use) |
+| Notification, channel, manager, immutable PendingIntent | [Notification](https://developer.android.com/reference/android/app/Notification), [NotificationChannel](https://developer.android.com/reference/android/app/NotificationChannel), [NotificationManager](https://developer.android.com/reference/android/app/NotificationManager), [PendingIntent](https://developer.android.com/reference/android/app/PendingIntent) |
+| Views/layouts, touch/drag gestures, insets, shape drawing | [View](https://developer.android.com/reference/android/view/View), [MotionEvent](https://developer.android.com/reference/android/view/MotionEvent), [widgets](https://developer.android.com/reference/android/widget/package-summary), [GradientDrawable](https://developer.android.com/reference/android/graphics/drawable/GradientDrawable), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge) |
+| Handler/Looper and configuration changes | [Handler](https://developer.android.com/reference/android/os/Handler), [Looper](https://developer.android.com/reference/android/os/Looper), [Configuration](https://developer.android.com/reference/android/content/res/Configuration) |
+| Application-derived window context, primary display, monotonic heartbeat | [Context.createWindowContext](https://developer.android.com/reference/android/content/Context#createWindowContext(android.view.Display,int,android.os.Bundle)), [DisplayManager](https://developer.android.com/reference/android/hardware/display/DisplayManager), [SystemClock](https://developer.android.com/reference/android/os/SystemClock) |
+| ProcessBuilder, Process timeouts/destruction, bounded input reading | [ProcessBuilder](https://developer.android.com/reference/java/lang/ProcessBuilder), [Process](https://developer.android.com/reference/java/lang/Process), [InputStream](https://developer.android.com/reference/java/io/InputStream), [concurrency](https://developer.android.com/reference/java/util/concurrent/package-summary) |
+| JSON response decoding | [JSONObject](https://developer.android.com/reference/org/json/JSONObject), [JSONArray](https://developer.android.com/reference/org/json/JSONArray) |
+| Package Manager install from stdin, `path`, uninstall `--user 0`; activity launch/force-stop | [ADB shell tools](https://developer.android.com/tools/adb#pm), [AOSP Android 16 package shell implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android16-release/services/core/java/com/android/server/pm/PackageManagerShellCommand.java) |
+| KernelSU per-app `su` approval | [app profiles](https://kernelsu.org/guide/app-profile.html) |
+| SDK APK compile/dex/align/sign | [aapt2](https://developer.android.com/tools/aapt2), [d8](https://developer.android.com/tools/d8), [zipalign](https://developer.android.com/tools/zipalign), [apksigner](https://developer.android.com/tools/apksigner) |
 
 ## API and syscall register (`AGENTS.md` §5.5)
 

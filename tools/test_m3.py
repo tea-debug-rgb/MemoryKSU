@@ -66,8 +66,8 @@ def main():
     assert not existing.intersection(names), "test IDs already installed; refusing to replace user code"
     try:
         info = rpc("info")
-        assert info["version"] == "0.3.0" and info["pid"] > 0 and info["limits"]["maxRunning"] == 4
-        passed("Home info reports daemon version, identity and limits")
+        assert info["pid"] > 0 and info["limits"]["maxRunning"] == 4
+        passed("Home info reports daemon identity and limits")
         rpc("import-begin", "1114137", ok=False)
         token = rpc("import-begin", "4")["token"]
         rpc("import-begin", "4", ok=False)

@@ -38,6 +38,42 @@ test('daemon refusal is surfaced and callback functions are removed', async () =
   await assert.rejects(api.command(['run', 'demo']), /permission denied/);
   assert.equal(Object.keys(globalThis).filter(key => key.startsWith('__memoryksu_')).length, 0);
 });
+test('companion installation is explicit, streams only the fixed APK, and opens only user 0', async () => {
+  const requests = [];
+  const api = await fresh({
+    moduleInfo: () => JSON.stringify({id: 'memoryksu', moduleDir: '/data/adb/modules/memoryksu'}),
+    exec(command, options, callback) {
+      requests.push(command);
+      const stdout = command === 'am get-current-user' ? '0\n'
+        : command.startsWith('cat ') ? 'Success\n'
+        : command.startsWith("'pm'") ? 'package:/data/app/example/base.apk\n'
+        : 'Starting: Intent\n';
+      globalThis[callback](0, stdout, '');
+    }
+  });
+  assert.deepEqual(requests, []);
+  assert.equal(await api.companionInstalled(), true);
+  await api.installCompanion();
+  await api.openCompanion();
+  assert.ok(requests.includes('cat \'/data/adb/modules/memoryksu/companion/companion.apk\' | pm install -r --user 0 -S "$(wc -c < \'/data/adb/modules/memoryksu/companion/companion.apk\')"'));
+  assert.ok(requests.includes("'am' 'start' '--user' '0' '-n' 'com.memoryksu.companion/.MainActivity'"));
+});
+test('companion refuses secondary users and surfaces package installation failure', async () => {
+  let user = '11', installs = 0;
+  const api = await fresh({
+    moduleInfo: () => JSON.stringify({id: 'memoryksu', moduleDir: '/data/adb/modules/memoryksu'}),
+    exec(command, options, callback) {
+      if (command === 'am get-current-user') globalThis[callback](0, user, '');
+      else { ++installs; globalThis[callback](1, 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]', ''); }
+    }
+  });
+  await assert.rejects(api.installCompanion(), /primary Android user/);
+  await assert.rejects(api.openCompanion(), /primary Android user/);
+  assert.equal(installs, 0);
+  user = '0';
+  await assert.rejects(api.installCompanion(), /UPDATE_INCOMPATIBLE/);
+  assert.equal(installs, 1);
+});
 test('UTF-8 import preserves text, normalizes CRLF and uses bounded ordered chunks', async () => {
   const manifest = 'name = unicode\r\ncapability = logs\r\n';
   const script = '-- ' + 'x'.repeat(20000) + '\r\nlog.i("demo", "UTF-8: λ")\r\n';

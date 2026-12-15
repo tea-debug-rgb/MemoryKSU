@@ -10,6 +10,8 @@ guards AGENTS.md §1/§2. Exit status 1 when an expectation fails. Runs in about
 build.sh calls it after verify.sh.
 """
 import hashlib
+import io
+import zipfile
 import re
 import struct
 import subprocess
@@ -39,6 +41,17 @@ def stub_daemon():
     return bytes(header) + b"/system/bin/linker64\0process_vm_readv\0process_vm_writev\0"
 
 
+def stub_companion(extra=None):
+    """Structural fixture only; real builds verify signatures and identity with SDK tools."""
+    output = io.BytesIO()
+    entries = {"AndroidManifest.xml": b"\x03\x00\x08\x00", "classes.dex": b"dex\n035\x00" + bytes(104)}
+    entries.update(extra or {})
+    with zipfile.ZipFile(output, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return output.getvalue()
+
+
 def script(body):
     return ("#!/system/bin/sh\n" + body).encode("utf-8")
 
@@ -48,6 +61,7 @@ def module_files(version):
     prop = "id=memoryksu\nname=MemoryKSU\nversion={0}\nversionCode=1\nauthor=t\ndescription=t\n".format(version)
     files["module.prop"] = prop.encode("utf-8")
     files["bin/memk-sud"] = stub_daemon()
+    files["companion/companion.apk"] = stub_companion()
     files["licenses/Lua.txt"] = b"Lua license\n"
     return files
 
@@ -112,7 +126,11 @@ def cases(version):
         ("WebUI command literals remain safety-checked", lambda f: f.__setitem__("webroot/assets/demo.js", b'ksu.exec("reboot", "{}", "cb");\n'), "forbidden operation"),
         ("WebUI remote CSS is rejected", lambda f: f.__setitem__("webroot/assets/style.css", b'@import "https://example.invalid/x.css";\n'), "external CSS"),
         ("a stray file cannot ship", lambda f: f.__setitem__("README.md", b"x\n"), "unexpected entry"),
-        ("unreleased companion cannot ship", lambda f: f.__setitem__("frontend/companion.apk", b"PK"), "unexpected entry"),
+        ("APK outside the fixed companion path cannot ship", lambda f: f.__setitem__("frontend/companion.apk", b"PK"), "unexpected entry"),
+        ("companion is required", lambda f: f.pop("companion/companion.apk"), "missing entry"),
+        ("invalid APK cannot ship", lambda f: f.__setitem__("companion/companion.apk", b"PK"), "invalid archive"),
+        ("companion cannot contain secondary dex", lambda f: f.__setitem__("companion/companion.apk", stub_companion({"classes2.dex": b"dex"})), "exactly one dex"),
+        ("companion cannot contain native libraries", lambda f: f.__setitem__("companion/companion.apk", stub_companion({"lib/arm64-v8a/libextra.so": b"ELF"})), "no native libraries"),
         ("WebUI cannot bundle an APK", lambda f: f.__setitem__("webroot/assets/extra.APK", b"PK"), "unexpected entry"),
         ("a missing file is reported", lambda f: f.pop("service.sh"), "missing entry"),
         ("reboot in script code", lambda f: f.__setitem__("action.sh", script("reboot\n")),

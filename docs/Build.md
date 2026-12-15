@@ -1,6 +1,6 @@
 # Building MemoryKSU
 
-`build.sh` is the single entry point: it cross-compiles the daemon, packs
+`build.sh` is the single entry point: it cross-compiles the daemon, builds/signs the companion, packs
 `dist/memoryksu-<version>.zip` and runs `verify.sh`. Sources only — nothing built is
 committed.
 
@@ -9,6 +9,9 @@ committed.
 | Tool | Version | Used for | Source |
 |---|---|---|---|
 | Android NDK | r30 LTS (`30.0.16248370`) or newer, with Clang | compiling `memk-sud` for arm64 | <https://developer.android.com/ndk/downloads> |
+| Android SDK | platform 36, Build Tools 36.0.0 | source-built companion APK | <https://developer.android.com/tools> |
+| JDK | 17 or newer (`javac` on PATH) | Java companion classes and SDK tools | — |
+| Node.js | 22 or newer | WebUI syntax and bridge checks | <https://nodejs.org/> |
 | Python | 3.8 or newer | packing and verifying the zip | — |
 | Bash | any; on Windows use Git Bash | `build.sh`, `verify.sh` | — |
 | Android platform-tools | current | device tests only (`adb`) | <https://developer.android.com/tools/releases/platform-tools> |
@@ -27,6 +30,21 @@ Download and use of the NDK are governed by the Android SDK licence.
 Set `ANDROID_NDK_HOME` in CI to pin a version.
 
 ## Build
+Configure your retained companion signing key and a private one-line password file outside
+the repository. The build never creates a key, prints passwords, or commits signed artifacts:
+
+```sh
+export MEMORYKSU_KEYSTORE=/path/to/retained/companion.keystore
+export MEMORYKSU_KEYSTORE_PASSWORD_FILE=/path/to/private/companion.password
+export MEMORYKSU_KEY_ALIAS=memoryksu   # default
+```
+
+Keep the key and password backed up securely: Android requires the same signing identity
+for future companion updates. A different key requires explicitly uninstalling the old app
+first. Do not solve signature failures by silently uninstalling it. Use `keytool` or your
+existing signing process to create the maintainer-controlled key; see
+[Android app signing](https://developer.android.com/studio/publish/app-signing).
+
 
 ```sh
 ./build.sh               # daemon → zip → verify.sh
@@ -40,9 +58,11 @@ Steps of `build.sh`:
    --dirty`, or `unknown`), written to `build/generated/memk_build_id.h`;
 2. `ndk-build` with `jni/Android.mk` and `jni/Application.mk` (arm64-v8a, API 31,
    `c++_static`, release) into `build/libs/arm64-v8a/memk-sud`;
-3. stage the module into `build/stage/` and pack it deterministically with
-   `tools/module_zip.py` (sorted entries, fixed timestamps, LF-only text);
-4. run `verify.sh`.
+3. compile Java against the public SDK, link with `aapt2`, dex with `d8`, align/sign with
+   `zipalign`/`apksigner`, verify signature and matching package/version; no Gradle/dependencies;
+4. stage the daemon, companion APK and module files into `build/stage/` and pack deterministically
+   with `tools/module_zip.py` (sorted entries, fixed timestamps, LF-only text);
+5. run `verify.sh`, the package-verifier regression checks and focused WebUI bridge tests.
 
 Output: `dist/memoryksu-<version>.zip`. `build/` and `dist/` are regenerated on every run.
 
@@ -52,7 +72,8 @@ Implemented in `tools/module_zip.py`; one `FAIL` line per violation, exit status
 
 | Check | Rule |
 |---|---|
-| Zip content | required module files plus `webroot/` and `samples/` only. Reject `frontend/`, APK filenames regardless of case, unsafe names, duplicate entries and CRC failures. |
+| Zip content | required module files including `companion/companion.apk`, plus `webroot/` and `samples/`. Reject APKs elsewhere, unsafe names, duplicates and CRC failures. |
+| Companion | compiled manifest, exactly one dex, no native libraries. SDK build separately verifies signing certificate and package identity/version. |
 | `module.prop` | all required keys non-empty, `id=memoryksu`, integer `versionCode`, `key=value` lines only |
 | Version consistency | `module.prop` `version` equals `MEMK_VERSION` in `jni/daemon/version.h` |
 | Text files | UTF-8, LF only, trailing newline, scripts start with `#!/system/bin/sh` |
@@ -71,7 +92,8 @@ only *mention* these things in comments to pass. Run it alone with
 
 ## Reproducibility
 
-Same source tree, same NDK, same repository path → byte-identical zip: the build id is
+Same source tree, same SDK/NDK/JDK, retained signing key and repository path → deterministic
+entry metadata and inputs: the build id is
 derived from git state only, the packer fixes timestamps and order, and no host locale or
 time leaks in. Building from an uncommitted tree yields `unknown`/`-dirty` ids, so cut
 releases from a clean commit.
@@ -121,6 +143,37 @@ documented in the [ADB guide](https://developer.android.com/tools/adb). The host
 uses [Node execFile + child stdin](https://nodejs.org/api/child_process.html#child_processexecfilefile-args-options-callback)
 to stream quoted commands through `adb shell -T su -c sh`, avoiding Windows' command-line
 length limit for 16 KiB hex upload chunks. Device tests refuse to overwrite existing test IDs.
+
+### Companion overlay (M4)
+
+1. Install the module ZIP through KernelSU (hot install; no reboot).
+2. Open **WebUI → Home → Install / update companion**. This explicit action installs only
+   `com.memoryksu.companion` for Android user 0; module installation alone does not install it.
+3. **Open companion**, grant overlay special access in Android Settings, then start the
+   floating button. Approve this app's root request in KernelSU. Notification permission is
+   optional: blocked script notifications are explicitly displayed in the overlay instead.
+4. Tap/drag **MK**. The menu shows installed scripts, actual per-target Read/Write grants,
+   run/stop toggles and a selectable live console. Approve script grants in the WebUI.
+5. Install `04-overlay` from the samples directory, approve `logs` and `overlay`, then run.
+   Its console, attributed transient message and notification demonstrate actual delivery.
+
+Stopping the button, losing root/daemon access or revoking Android overlay access removes
+the window. Reopen the app and start it again after recovery. No app data stores scripts or
+history. Zygote recovery is M5 and is not exercised by M4 tests.
+
+With the companion stopped, run the focused daemon/UI transport checks:
+
+```sh
+python tools/test_m4.py --adb <adb> --serial <serial> --lease-expiry
+```
+
+The test owns an administrative overlay session, installs one uniquely named script, checks
+missing/undeclared grants, exact ordered payloads, byte bounds, malformed UTF-8/NULs, queue
+overflow, revocation/code replacement purges, session displacement/close and real lease expiry,
+then removes its script. It does not test Android rendering; verify the actual phone surface
+separately. Host WebUI checks cover explicit installation, secondary-user refusal and package
+installation errors. Do not use global permission grants, app-op edits or SELinux changes to
+bypass the real Android/KernelSU consent screens.
 
 ### M2 device regression checks
 

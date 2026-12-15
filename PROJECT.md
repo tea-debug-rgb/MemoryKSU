@@ -1,8 +1,9 @@
 # PROJECT.md — MemoryKSU Project Description
 
-**MemoryKSU** is a KernelSU module for rooted Android devices. Version 0.3.0 ships the
-C++ daemon, sandboxed Lua scripts and the KernelSU WebUI. The companion overlay remains
-an unreleased M4 design. The release contains no APK or Android package management actions.
+**MemoryKSU** is a KernelSU module for rooted Android devices. Version 0.4.0 ships the
+C++ daemon, sandboxed Lua scripts, KernelSU WebUI and a source-built signed companion APK.
+The companion is installed or updated only through an explicit WebUI action; it is never
+injected into another process.
 
 ## Why
 
@@ -64,12 +65,15 @@ icons** (comfortable thumb reach on phones):
 The WebUI communicates with the daemon through the KernelSU WebUI bridge (verify the
 current `ksu.exec`/bridge API against KernelSU docs during M3).
 
-## Overlay companion app (M4 design)
+## Overlay companion app (M4)
 
-The approved host is a separate Android app with explicit user consent. The design calls
-for a draggable button, a menu with script toggles and per-package permission badges,
-and a console for the selected script. Permission approvals stay in the WebUI. See the
-[host decision](docs/Architecture.md#android-companion-app-m4-design) for the public API constraints.
+The host is a separate Android app with explicit user consent: a draggable floating button,
+script run/stop toggles, actual per-package read/write grant badges and a selected-script
+console. Permission approvals stay in the WebUI. Home installs/updates the APK and opens
+its setup screen; Android overlay access and KernelSU root access require separate approval.
+The companion only sends bounded root administrative CLI requests; the daemon remains the
+sole Lua/memory runtime. Lua overlay messages use a bounded, short-lived daemon session.
+See the [host decision](docs/Architecture.md#android-companion-app-m4-design).
 
 ## Soft reboot resilience (M5)
 

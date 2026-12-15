@@ -1,5 +1,5 @@
 // Development-only host server: real WebUI -> real daemon through ADB. Never packaged.
-// Local authenticated endpoint; only MemoryKSU commands and one read-only property query.
+// Local authenticated endpoint; fixed MemoryKSU administration and companion lifecycle only.
 import http from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
@@ -31,7 +31,12 @@ function parseQuoted(text) {
 }
 function permitted(command) {
   if (command === 'getprop ro.boot.verifiedbootstate') return command;
+  if (command === 'am get-current-user') return command;
+  const apk = "'/data/adb/modules/memoryksu/companion/companion.apk'";
+  if (command === 'cat ' + apk + ' | pm install -r --user 0 -S "$(wc -c < ' + apk + ')"') return command;
   const args = parseQuoted(command);
+  if (JSON.stringify(args) === JSON.stringify(['pm','path','--user','0','com.memoryksu.companion']) ||
+      JSON.stringify(args) === JSON.stringify(['am','start','--user','0','-n','com.memoryksu.companion/.MainActivity'])) return args.map(shellQuote).join(' ');
   if (args[0] !== daemon || args.length > 34 || args.some(word => word.includes('\0'))) throw new Error('Invalid test command');
   if (args[1] === 'script') return args.map(shellQuote).join(' ');
   if (JSON.stringify(args.slice(1)) === JSON.stringify(['start','--module-dir','/data/adb/modules/memoryksu'])) return args.map(shellQuote).join(' ');
@@ -61,11 +66,11 @@ http.createServer(async (req, res) => {
       const safeCommand = permitted(command);
       let result;
       try {
-        const job = execute(adb, ['-s',serial,'shell','-T','su','-c','sh'], {timeout: 12000,maxBuffer: 3 << 20,encoding:'utf8'});
+        const job = execute(adb, ['-s',serial,'shell','-T','su','-c','sh'], {timeout: 60000,maxBuffer: 3 << 20,encoding:'utf8'});
         job.child.stdin.end(safeCommand + '\n');
         const output = await job;
         result = {code:0,stdout:output.stdout,stderr:output.stderr};
-      } catch (error) { result = {code:Number.isInteger(error.code) ? error.code : 1,stdout:error.stdout || '',stderr:error.stderr || error.message}; }
+      } catch (error) { result = {code:Number.isInteger(error.code) ? error.code : 1,stdout:error.stdout || '',stderr:error.stderr ?? error.message}; }
       res.setHeader('content-type','application/json'); res.end(JSON.stringify(result)); return;
     }
     if (req.method !== 'GET') throw new Error('Method not allowed');

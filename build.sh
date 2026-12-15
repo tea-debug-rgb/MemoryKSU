@@ -4,7 +4,8 @@
 #   ./build.sh               build the daemon, pack the module zip, run verify.sh
 #   ./build.sh --no-verify   skip the post-build checks
 #
-# Prerequisites (docs/Build.md): Android NDK r30 LTS or newer, Python 3.8+, Bash.
+# Prerequisites (docs/Build.md): Android SDK 36, NDK r30+, JDK 17+, Python 3.8+, Bash.
+# Companion signing requires a retained keystore and a private password file.
 # On Windows run it from Git Bash. The NDK and the repository path must not contain
 # spaces (an ndk-build limitation).
 #
@@ -71,6 +72,13 @@ if [ -f "$NDK/ndk-build.cmd" ]; then
   NDK_BUILD="$NDK/ndk-build.cmd"
 fi
 JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+SDK=""
+for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$(dirname "$(dirname "$NDK")")"; do
+  if [ -f "$candidate/platforms/android-36/android.jar" ]; then SDK="$candidate"; break; fi
+done
+[ -n "$SDK" ] || die "Android SDK platform 36 is required"
+[ -n "${MEMORYKSU_KEYSTORE:-}" ] && [ -f "$MEMORYKSU_KEYSTORE" ] || die "Set MEMORYKSU_KEYSTORE to your retained signing keystore"
+[ -n "${MEMORYKSU_KEYSTORE_PASSWORD_FILE:-}" ] && [ -f "$MEMORYKSU_KEYSTORE_PASSWORD_FILE" ] || die "Set MEMORYKSU_KEYSTORE_PASSWORD_FILE to a private password file outside the repository"
 
 VERSION="$(sed -n 's/^version=//p' module.prop)"
 [ -n "$VERSION" ] || die "module.prop has no version="
@@ -108,14 +116,20 @@ log "Building memk-sud (arm64-v8a, API 31)"
   "NDK_LIBS_OUT=$(native_path "$ROOT/build/libs")"
 [ -f "$ROOT/build/libs/arm64-v8a/memk-sud" ] || die "ndk-build produced no build/libs/arm64-v8a/memk-sud"
 
+# ---------------------------------------------------------------- companion APK
+
+log "Building signed companion (public SDK 36, minimum API 31)"
+MEMORYKSU_PYTHON="$PYTHON" bash "$ROOT/frontend/build.sh" "$SDK" "$ROOT/build/companion" "$VERSION" "$(sed -n 's/^versionCode=//p' module.prop)"
+
 # ---------------------------------------------------------------- module zip
 
 STAGE="$ROOT/build/stage"
 ZIP="$ROOT/dist/memoryksu-$VERSION.zip"
 rm -rf "$ROOT/dist"
-mkdir -p "$STAGE/bin" "$ROOT/dist"
+mkdir -p "$STAGE/bin" "$STAGE/companion" "$ROOT/dist"
 cp module.prop customize.sh service.sh post-fs-data.sh uninstall.sh action.sh hotinstall.sh "$STAGE/"
 cp "$ROOT/build/libs/arm64-v8a/memk-sud" "$STAGE/bin/"
+cp "$ROOT/build/companion/companion.apk" "$STAGE/companion/"
 cp -R "$ROOT/licenses" "$STAGE/licenses"
 cp -R "$ROOT/scripts/samples" "$STAGE/samples"
 if [ -d "$ROOT/webroot" ]; then

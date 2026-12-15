@@ -1,4 +1,4 @@
-# Permissions — MemoryKSU (M3)
+# Permissions — MemoryKSU
 
 Fail closed: every Lua capability call goes through C++, checks the script's requested
 permission **and the live user approval**, then acts. Approval does not imply enabling a
@@ -111,5 +111,19 @@ protection. Root administrators remain trusted and can already control device me
 - No partitions, AVB, mounts, SELinux changes or reboots. All persistence stays under
   `/data/adb/memoryksu/`; uninstall removes it. See [Safety](Safety.md).
 
-API signatures, limits and examples: [Lua API](Lua-API.md). The WebUI is M3;
-real overlay delivery remains M4 and is not simulated.
+## Companion approvals (M4)
+
+Home's **Install / update companion** action is the only module path that installs the
+companion APK. In the app, grant Android overlay special access and separately approve
+KernelSU `su` access. Neither permission approves any Lua capability. The floating menu
+can enable/run or stop/disable scripts and display their actual package read/write grants;
+it cannot approve a script, edit manifests, or access target memory itself. Approve script
+grants in the WebUI. Root administrators remain trusted.
+
+The companion keeps script metadata and console output in RAM only. A 15-second daemon
+lease bounds pending overlay messages; revocation, disabling and code replacement purge
+queued output. Disabling the module stops the daemon, and the companion hides its overlay
+on its next bounded poll. Uninstall removes the companion through Package Manager for the
+primary user, including its private Android lifecycle data.
+
+API signatures, limits and examples: [Lua API](Lua-API.md).

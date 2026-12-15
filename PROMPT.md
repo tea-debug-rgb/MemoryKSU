@@ -10,8 +10,9 @@ Lua-based scripting framework with a WebUI and an on-screen floating-button fron
 
 Existing options (frida-server and friends) are heavyweight, need a host-side client, pause or
 hook the target, and have no permission model. MemoryKSU is meant to be compact, modern, and
-safe: a C++ back-end daemon plus a small injected dex front-end, all packaged as a single
-KernelSU module — **no secondary APK installed by the user**.
+safe: a C++ back-end daemon plus a small Android companion app, both built from source and
+packaged in a single KernelSU module zip. The companion is installed or updated only after
+an explicit WebUI action. **No injection into System UI or another app.**
 
 ## Read these files first — they are binding
 
@@ -49,8 +50,8 @@ risky.
 | M1 | Memory core: C++ daemon resolving PIDs, reading/writing via `process_vm_readv` and `/proc/<pid>/mem`, region enumeration from `/proc/<pid>/maps` | Round-trip read/write verified on a test process; non-blocking (no `ptrace` attach) confirmed |
 | M2 | Lua 5.4 embedded + permission engine: script manifests, per-app read/write grants, fail-closed capability checks in C++ | A sample script runs, and an un-granted call fails with a clear permission error |
 | M3 | WebUI: Home / Scripts / Console / History tabs, bottom icon bar, talking to the daemon through the KernelSU bridge | I can install a script, grant permissions, and watch live console output in the WebUI |
-| M4 | Overlay front-end: compiled dex loaded into a privileged process; floating button opens the mini menu (script on/off toggles with read/write badges) and the script console | Floating button visible; toggling works; output visible; public APIs only |
-| M5 | Zygote soft-reboot resilience: daemon survives a zygote-only restart, detects front-end death, re-injects and restores the floating button | After `stop`/`start` of zygote (soft reboot) the UI is back without a full reboot |
+| M4 | Overlay front-end: user-approved companion app with SYSTEM_ALERT_WINDOW; floating button opens script toggles, read/write badges and console; no injection | Floating button visible; toggling works; output visible; public APIs only |
+| M5 | Zygote soft-reboot resilience: verify daemon survival and public Android companion-service recovery, without injection | After a user-initiated zygote restart, verify recovery or document the required user action; the module never triggers a restart |
 | M6 | Documentation pass: `docs/Lua-API.md` fully categorized with examples, Permissions, Safety, Build docs; sample scripts | A new user can write and install a script from the docs alone |
 
 ## How I want you to work
@@ -60,5 +61,5 @@ risky.
 - Never "just try" a dangerous path. Anything touching partitions, mounts, or SELinux policy
   beyond the allowed sandbox requires an explicit plan and my approval first.
 - When something is ambiguous (device matrix, naming, an API version), ask — do not invent.
-- Keep the C++ back-end and the dex front-end strictly IPC-separated; the dex never talks
-  to memory directly.
+- Keep the C++ back-end and the companion app strictly IPC-separated; only the daemon
+  accesses target memory. The app cannot approve script permissions.
