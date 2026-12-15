@@ -58,7 +58,8 @@ Steps of `build.sh`:
    --dirty`, or `unknown`), written to `build/generated/memk_build_id.h`;
 2. `ndk-build` with `jni/Android.mk` and `jni/Application.mk` (arm64-v8a, API 31,
    `c++_static`, release) into `build/libs/arm64-v8a/memk-sud`;
-3. compile Java against the public SDK, link with `aapt2`, dex with `d8`, align/sign with
+3. compile vector/adaptive icon resources with `aapt2`, link them with the manifest, compile
+   Java against the public SDK, dex with `d8`, align/sign with
    `zipalign`/`apksigner`, verify signature and matching package/version; no Gradle/dependencies;
 4. stage the daemon, companion APK and module files into `build/stage/` and pack deterministically
    with `tools/module_zip.py` (sorted entries, fixed timestamps, LF-only text);

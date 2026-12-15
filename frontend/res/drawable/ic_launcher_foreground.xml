@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 60dp mark inside the centered 66dp adaptive-icon safe zone.
+     https://developer.android.com/develop/ui/views/launch/icon_design_adaptive
+     evenOdd leaves the M transparent for both color and monochrome tinting.
+     https://developer.android.com/reference/android/graphics/drawable/VectorDrawable -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/memk_launcher_foreground"
+        android:fillType="evenOdd"
+        android:pathData="M40,32H68Q76,32 76,40V68Q76,76 68,76H40Q32,76 32,68V40Q32,32 40,32Z M40,66V42H46L54,53L62,42H68V66H62V52L54,63L46,52V66Z M40,24H44V32H40Z M52,24H56V32H52Z M64,24H68V32H64Z M40,76H44V84H40Z M52,76H56V84H52Z M64,76H68V84H64Z M24,40H32V44H24Z M24,52H32V56H24Z M24,64H32V68H24Z M76,40H84V44H76Z M76,52H84V56H76Z M76,64H84V68H76Z" />
+</vector>

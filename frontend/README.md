@@ -4,6 +4,11 @@
 third-party libraries or memory-access implementation. Java sources build to one dex in a
 signed APK included in the module; no keys or signed artifacts are committed.
 
+The launcher icon is a mint memory chip with an M cutout on the companion's dark background.
+Its source-only vector layers live in `res/`; Android supplies the launcher mask. Android 13+
+launchers that support themed icons can tint the same transparent-cutout foreground through
+the adaptive icon's monochrome layer. No bitmap assets or image dependencies are shipped.
+
 Use the root `build.sh` entry point; SDK/signing requirements are in [Build](../docs/Build.md).
 The APK installs/updates only after **WebUI → Home → Install / update companion**. Then
 open the companion, grant Android overlay/notification access and separately approve
@@ -23,3 +28,6 @@ Primary references consulted for the implementation:
 - [Special-use foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use)
 - [Runtime notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission)
 - [KernelSU app root approval](https://kernelsu.org/guide/app-profile.html)
+- [Adaptive icons, safe zone and monochrome layer](https://developer.android.com/develop/ui/views/launch/icon_design_adaptive)
+- [VectorDrawable paths and evenOdd cutouts](https://developer.android.com/reference/android/graphics/drawable/VectorDrawable)
+- [AAPT2 resource compilation and linking](https://developer.android.com/tools/aapt2)

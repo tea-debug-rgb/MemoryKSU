@@ -70,6 +70,11 @@ MemoryKSU/
 │
 ├── frontend/                   # M4 companion, com.memoryksu.companion; no injection
 │   ├── AndroidManifest.xml     # public overlay/foreground notification declarations
+│   ├── res/                   # source-only adaptive launcher icon; themed on Android 13+
+│   │   ├── drawable/ic_launcher_foreground.xml  # memory chip with transparent M cutout
+│   │   ├── mipmap-anydpi-v26/ic_launcher.xml   # system-masked foreground/background
+│   │   ├── mipmap-anydpi-v33/ic_launcher.xml   # adds the monochrome themed layer
+│   │   └── values/colors.xml                  # companion mint/dark icon palette
 │   ├── src/com/memoryksu/companion/
 │   │   ├── MainActivity.java   # explicit Android special-access and root setup
 │   │   ├── OverlayService.java # user-started overlay, daemon lease and UI output

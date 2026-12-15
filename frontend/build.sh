@@ -27,7 +27,8 @@ KEY_ALIAS="${MEMORYKSU_KEY_ALIAS:-memoryksu}"
 PYTHON="${MEMORYKSU_PYTHON:-python}"
 rm -rf "$OUT"
 mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
-"$AAPT2" link --manifest "$(native_path "$ROOT/AndroidManifest.xml")" \
+"$AAPT2" compile --dir "$(native_path "$ROOT/res")" -o "$(native_path "$OUT/compiled-res.zip")"
+"$AAPT2" link "$(native_path "$OUT/compiled-res.zip")" --manifest "$(native_path "$ROOT/AndroidManifest.xml")" \
   -I "$(native_path "$ANDROID_JAR")" --min-sdk-version 31 --target-sdk-version 36 \
   --version-code "$VERSION_CODE" --version-name "$VERSION" --java "$(native_path "$OUT/gen")" \
   -o "$(native_path "$OUT/resources.apk")"
