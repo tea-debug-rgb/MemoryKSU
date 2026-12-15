@@ -41,6 +41,11 @@ private:
         std::chrono::steady_clock::time_point deadline;
     };
     Reply execute(const std::vector<std::string>& args);
+    struct OverlayEvent { std::string script, revision, kind, title, body; };
+    void expireOverlay();  // overlayMutex_ held
+    bool setGrants(const std::string& name, const perms::ScriptGrants& grants, std::string& error);
+    bool removeGrants(const std::string& name, std::string& error);
+    void discardOverlay(const std::string& name);  // overlayMutex_ held
     bool install(const std::string& source, std::string& error);
     bool installBundle(const std::string& bundle, std::string& name, std::string& error);
     std::string uniqueId();
@@ -48,6 +53,12 @@ private:
     bool start(const std::string& name, std::string& error);
     void stop(Entry& entry);
     std::string describe(const std::string& name, const Entry& entry, bool console = true);
+    // Lock order: overlayMutex_ -> Store mutex. Never join workers while holding it.
+    // Only the server touches entries_; workers capture their immutable revision.
+    std::mutex overlayMutex_;
+    std::deque<OverlayEvent> overlayEvents_;
+    std::string overlayToken_;
+    std::chrono::steady_clock::time_point overlayDeadline_{};
     std::map<std::string, Entry> entries_;
     perms::Store store_;
     Activity activity_;

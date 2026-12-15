@@ -47,12 +47,39 @@ bool decodeBundle(const std::string& data, Manifest& manifest, std::string& sour
 }
 }
 Scheduler::~Scheduler() { shutdown(); }
+void Scheduler::expireOverlay() {
+    if (!overlayToken_.empty() && std::chrono::steady_clock::now() >= overlayDeadline_) {
+        overlayToken_.clear();
+        overlayEvents_.clear();
+    }
+}
+void Scheduler::discardOverlay(const std::string& name) {
+    std::erase_if(overlayEvents_, [&name](const OverlayEvent& event) { return event.script == name; });
+}
+bool Scheduler::setGrants(const std::string& name, const perms::ScriptGrants& grants, std::string& error) {
+    std::lock_guard<std::mutex> lock(overlayMutex_);
+    if (!store_.setGrants(name, grants, error)) return false;
+    if (!grants.enabled || (grants.capabilities & static_cast<unsigned>(Capability::Overlay)) == 0)
+        discardOverlay(name);
+    return true;
+}
+bool Scheduler::removeGrants(const std::string& name, std::string& error) {
+    std::lock_guard<std::mutex> lock(overlayMutex_);
+    if (!store_.remove(name, error)) return false;
+    discardOverlay(name);
+    return true;
+}
 void Scheduler::stop(Entry& entry) {
     if (!entry.run) return;
     entry.run->stop.store(true);
     if (entry.run->worker.joinable()) entry.run->worker.join();
 }
 void Scheduler::shutdown() {
+    {
+        std::lock_guard<std::mutex> lock(overlayMutex_);
+        overlayToken_.clear();
+        overlayEvents_.clear();
+    }
     for (auto& [name, entry] : entries_) { (void)name; if (entry.run) entry.run->stop.store(true); }
     for (auto& [name, entry] : entries_) { (void)name; stop(entry); }
 }
@@ -131,7 +158,7 @@ bool Scheduler::installBundle(const std::string& bundle, std::string& installedN
     };
     if (!privateDirectory(directory, error) || !privateDirectory(child(directory, "data"), error)) return rollback();
     // Updating code always revokes prior approvals, even when requested capabilities shrink.
-    if (!store_.remove(manifest.name, error)) return rollback();
+    if (!removeGrants(manifest.name, error)) return rollback();
     if (!writeAtomic(directory, "bundle", bundle, error)) return rollback();
     if (found != entries_.end()) stop(found->second);
     const std::string name = manifest.name;
@@ -156,7 +183,8 @@ bool Scheduler::start(const std::string& name, std::string& error) {
     run->running.store(true);
     const Manifest manifest = entry.manifest;
     const std::string source = entry.source;
-    run->worker = std::thread([this, name, manifest, source, run] {
+    const std::string revision = entry.revision;
+    run->worker = std::thread([this, name, manifest, source, revision, run] {
         perms::Engine engine(name, manifest, store_);
         ScriptContext ctx;
         uint64_t denied = 0;
@@ -176,6 +204,20 @@ bool Scheduler::start(const std::string& name, std::string& error) {
                 run->stop.store(true);
                 log::logf(log::Level::Error, "%s", error.c_str());
             }
+        };
+        ctx.overlay = [this, name, revision, run, &engine](const char* kind, std::string_view title,
+                                                        std::string_view body) -> const char* {
+            std::lock_guard<std::mutex> lock(overlayMutex_);
+            expireOverlay();
+            // Recheck under the same lock as grant mutations: a call already past
+            // the bridge check cannot enqueue after revocation/disable/removal.
+            if (!engine.allows(perms::Capability::Overlay, ""))
+                return "permission denied: overlay capability not granted or script disabled";
+            if (run->stop.load()) return "script stopped";
+            if (overlayToken_.empty()) return "front-end unavailable: no active overlay session";
+            if (overlayEvents_.size() >= 64) return "overlay queue full: at most 64 pending events";
+            overlayEvents_.push_back({name, revision, kind, std::string(title), std::string(body)});
+            return nullptr;
         };
         ctx.log = [run](const char* level, const std::string& tag, const std::string& message) {
             std::lock_guard<std::mutex> lock(run->mutex);
@@ -294,6 +336,38 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
         const size_t limit = op == "import-chunk" && i == 3 ? 32768 : 4096;
         if (args[i].size() > limit || args[i].find('\0') != std::string::npos) return failure("invalid command argument length or NUL byte");
     }
+    if (op == "overlay-open" || op == "overlay-poll" || op == "overlay-close") {
+        std::lock_guard<std::mutex> lock(overlayMutex_);
+        expireOverlay();
+        if (op == "overlay-open") {
+            if (args.size() != 1) return failure("overlay-open takes no arguments");
+            overlayToken_ = uniqueId();
+            overlayDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            overlayEvents_.clear();
+            return success("{\"token\":" + jsonString(overlayToken_) + "}");
+        }
+        if (args.size() != 2) return failure(op + " needs one overlay token");
+        if (overlayToken_.empty() || args[1] != overlayToken_)
+            return failure("unknown or expired overlay token");
+        if (op == "overlay-close") {
+            overlayToken_.clear();
+            overlayEvents_.clear();
+            return success();
+        }
+        overlayDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        std::string events = "[";
+        for (const auto& event : overlayEvents_) {
+            const auto entry = entries_.find(event.script);
+            // Grant mutations purge events under this lock, including revoke then
+            // regrant. Revision additionally pins queued output to installed code.
+            if (entry == entries_.end() || entry->second.revision != event.revision) continue;
+            if (events.size() != 1) events += ',';
+            events += "{\"script\":" + jsonString(event.script) + ",\"kind\":" + jsonString(event.kind) +
+                ",\"title\":" + jsonString(event.title) + ",\"body\":" + jsonString(event.body) + "}";
+        }
+        overlayEvents_.clear();
+        return success("{\"events\":" + events + "]}");
+    }
     if (op == "info" && args.size() == 1) {
         size_t enabled = 0, running = 0;
         for (const auto& [name, entry] : entries_) {
@@ -381,12 +455,12 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
         for (auto it = replacement.packages.begin(); it != replacement.packages.end();) {
             if (it->second == 0) it = replacement.packages.erase(it); else ++it;
         }
-        return store_.setGrants(name, replacement, error) ? success(describe(name, entry)) : failure(error);
+        return setGrants(name, replacement, error) ? success(describe(name, entry)) : failure(error);
     }
     if (op == "run" && args.size() == 2) return start(name, error) ? success() : failure(error);
     if (op == "stop" && args.size() == 2) { stop(entry); return success(describe(name, entry)); }
     if (op == "remove" && args.size() == 2) {
-        if (!store_.remove(name, error)) return failure(error);
+        if (!removeGrants(name, error)) return failure(error);
         stop(entry);
         const std::string directory = std::string(kScriptsDir) + "/" + name;
         Fd data(open(child(directory, "data").c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
@@ -406,13 +480,13 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
         return success();
     }
     if (op == "reset" && args.size() == 2) {
-        if (!store_.remove(name, error)) return failure(error);
+        if (!removeGrants(name, error)) return failure(error);
         stop(entry); return success();
     }
     auto grants = store_.grants(name);
     if ((op == "enable" || op == "disable") && args.size() == 2) {
         grants.enabled = op == "enable";
-        if (!store_.setGrants(name, grants, error)) return failure(error);
+        if (!setGrants(name, grants, error)) return failure(error);
         if (!grants.enabled) stop(entry);
         return success();
     }
@@ -429,7 +503,7 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
             if (allow) grants.packages[args[2]] |= bit; else grants.packages[args[2]] &= ~bit;
             if (grants.packages[args[2]] == 0) grants.packages.erase(args[2]);
         }
-        return store_.setGrants(name, grants, error) ? success() : failure(error);
+        return setGrants(name, grants, error) ? success() : failure(error);
     }
     return failure("invalid script subcommand or arguments");
 }

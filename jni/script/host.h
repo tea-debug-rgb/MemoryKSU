@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <string>
+#include <string_view>
 
 #include "lua_include.h"
 #include "perms/engine.h"
@@ -17,6 +18,9 @@ struct ScriptContext {
     perms::Engine* engine = nullptr;
     LogSink log;
     std::function<void(const std::string&)> permissionDenied;
+    // nullptr means accepted into the bounded daemon queue, not displayed.
+    // Errors are static strings; the callback finishes before Lua can raise an error.
+    std::function<const char*(const char*, std::string_view, std::string_view)> overlay;
     std::atomic_bool* stopRequested = nullptr;
     pid_t attached = 0;
     uint64_t attachedStart = 0;

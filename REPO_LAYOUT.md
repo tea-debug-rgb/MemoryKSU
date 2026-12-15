@@ -60,7 +60,7 @@ MemoryKSU/
 │   │   ├── bridge.cpp/.h        # binding registry, pinned private ScriptContext
 │   │   ├── bridge_mem.cpp/.h    # mem.*, proc.*
 │   │   ├── bridge_log.cpp/.h    # log.*
-│   │   ├── bridge_ui.cpp/.h     # ui.* (explicit unavailable error until M4)
+│   │   ├── bridge_ui.cpp/.h     # ui.*: permission-gated leased output to the companion
 │   │   ├── bridge_io.cpp/.h     # io.* (script sandbox dir only)
 │   │   └── bridge_script.cpp/.h # script.*
 │   ├── ipc/                    # Unix domain socket server (single transport, all clients)
@@ -68,11 +68,15 @@ MemoryKSU/
 │   └── lua54/                  # pristine official Lua 5.4.9 library .c/.h, built as C++
 │       └── SHA256SUMS          # per-source checksums; no edits to vendored source
 │
-├── frontend/                   # Local M4 companion draft, excluded from 0.3.0
-│   ├── AndroidManifest.xml     # draft Android declarations
-│   ├── src/                    # Java sources
-│   ├── build.sh                # experimental, outside the release build
-│   └── README.md               # status and platform references
+├── frontend/                   # M4 companion, com.memoryksu.companion; no injection
+│   ├── AndroidManifest.xml     # public overlay/foreground notification declarations
+│   ├── src/com/memoryksu/companion/
+│   │   ├── MainActivity.java   # explicit Android special-access and root setup
+│   │   ├── OverlayService.java # user-started overlay, daemon lease and UI output
+│   │   ├── MiniMenuView.java   # draggable button, toggles, grant badges and console
+│   │   └── RootClient.java     # bounded shell-quoted administration through approved su
+│   ├── build.sh                # SDK-only one-dex APK build called by root build.sh
+│   └── README.md               # setup and platform references
 │
 ├── webroot/                    # ── KernelSU WebUI (M3) ──
 │   ├── index.html              # dark modern shell, bottom icon tab bar
@@ -96,7 +100,8 @@ MemoryKSU/
 ├── scripts/samples/            # Runnable reference scripts (AGENTS §6.4 — stay in sync)
 │   ├── 01-hello/               # script.lua + manifest.conf (logs only)
 │   ├── 02-regions/             # read: list regions of a granted package
-│   └── 03-watch-value/         # read+scan+watch example (write-gated variant included)
+│   ├── 03-watch-value/         # read+scan+watch example (write-gated variant included)
+│   └── 04-overlay/             # granted toast/notification and live console example
 │
 └── tools/                      # dev helpers (adb smoke tests, zygote soft-reboot test script)
     ├── module_zip.py           # deterministic zip packer + post-build checks (build.sh / verify.sh)
@@ -104,6 +109,7 @@ MemoryKSU/
     ├── test_m2.py              # device-scoped Lua/permissions/IO/lifecycle regression checks
     ├── m2_fixture.cpp          # non-root controlled memory target for M2 device tests
     ├── test_m3.py              # imports, stale approvals, console cursors and durable history
+    ├── test_m4.py              # leased UI output, revocation, bounds, UTF-8 and expiry
     ├── test_webui.mjs          # root bridge quoting, upload boundaries and failure checks
     └── webui_test_server.mjs   # host-only browser → actual device transport; never shipped
 ```
@@ -112,12 +118,13 @@ MemoryKSU/
 
 ```
 KernelSU service hook ─▶ memk-sud daemon ◀── CLI ◀── KernelSU Manager WebUI
+                                       ◀── CLI ◀── companion (user-approved su)
 ```
 
 ## Build flow
 
-`./build.sh` → NDK builds `memk-sud` (arm64) → stage the daemon, WebUI, samples,
-license and module scripts → `dist/memoryksu-<ver>.zip`
+`./build.sh` → NDK builds `memk-sud` (arm64) → public SDK builds/signs companion (one dex)
+→ stage the daemon, APK, WebUI, samples, license and module scripts → `dist/memoryksu-<ver>.zip`
 → `./verify.sh` checks zip layout, `module.prop` fields, and that no artifact references
 anything outside the `AGENTS.md` §1.4 allowlist.
 
@@ -126,6 +133,7 @@ anything outside the `AGENTS.md` §1.4 allowlist.
 ```
 module.prop  customize.sh  post-fs-data.sh  service.sh  hotinstall.sh  action.sh  uninstall.sh
 bin/memk-sud             arm64-v8a executable, the whole native back-end
+companion/companion.apk  signed source-built APK; installed only by explicit WebUI action
 licenses/Lua.txt        Lua redistribution notice
 samples/                runnable manifest.conf + script.lua pairs (not auto-enabled)
 webroot/                 added in M3

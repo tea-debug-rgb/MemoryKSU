@@ -203,7 +203,7 @@ end
             install("m2-ui", 'ui.toast("hello")', "capability = overlay\n")
             run("m2-ui", "permission denied")
             admin("grant", "m2-ui", "capability", "overlay")
-            run("m2-ui", "front-end unavailable")
+            run("m2-ui", "front-end unavailable: no active overlay session")
             passed("overlay checks grant then reports absent frontend, never fake success")
 
             assert call(DAEMON + " script list", root=False, check=False).returncode != 0

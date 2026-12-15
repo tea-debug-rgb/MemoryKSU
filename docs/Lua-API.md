@@ -1,4 +1,4 @@
-# Lua API — MemoryKSU (M2)
+# Lua API — MemoryKSU
 
 Official Lua **5.4.9**, not LuaJIT. Each run gets an independent VM in the daemon.
 A manifest requests access; root administration approves individual requests
@@ -79,8 +79,30 @@ Script errors always reach administration, even when the script lacks `logs`.
 | `ui.toast(message)` | `overlay` | `ui.toast("Ready")` |
 | `ui.notify(title,body)` | `overlay` | `ui.notify("Demo","Ready")` |
 
-In M2 these check permission and then raise **front-end unavailable**. Delivery is M4;
-no toast or notification is simulated or silently discarded.
+Both return `true` when the daemon accepts an event into the active companion session,
+**not** a receipt that Android displayed it. Start the companion floating button first and
+approve the script's `overlay` capability in the WebUI. Toasts appear as attributed transient
+overlay messages; notifications use the companion's Android notification channel.
+
+Messages must be valid UTF-8 without NUL. Toast messages and notification bodies are at most
+2,048 bytes; notification titles at most 256 bytes. Empty strings are allowed. The queue
+holds at most 64 pending events; overflow raises `overlay queue full`. No active session
+raises `front-end unavailable: no active overlay session`. A stopped, disconnected or killed
+companion cannot silently consume output: its lease expires after 15 seconds without polling,
+discarding pending events. Revoking overlay access, disabling/removing/replacing a script or
+reducing its approval discards that script's daemon-queued output. Events already drained
+to the companion (including its bounded display queue) cannot be recalled by a later grant
+change. The companion displays each attributed message for six seconds or until dismissed.
+
+The companion needs Android overlay special access and separately approved KernelSU root.
+Android notification permission/channel settings control visible notifications. Nothing is
+injected into another app. See [companion setup](Build.md#companion-overlay-m4).
+
+```lua
+-- manifest: capability = overlay; approve it before running
+ui.toast("Ready")
+ui.notify("Inspector", "Inspection finished")
+```
 
 ## Sandboxed files
 
@@ -109,7 +131,8 @@ Lua globals do not. Daemon restart does not automatically re-run installed scrip
 
 Module `samples/` and repository `scripts/samples/` contain matching `manifest.conf` and
 `script.lua` pairs: `01-hello` (logs only), `02-regions` (read-only mappings),
-`03-watch-value` (bounded scan/watch; explicit write opt-in for an app you control).
+`03-watch-value` (bounded scan/watch; explicit write opt-in for an app you control),
+`04-overlay` (toast, notification and live console; no memory target).
 
 Primary Lua contracts: [manual §4 C API](https://www.lua.org/manual/5.4/manual.html#4),
 [§4.6 protected errors and C++ exceptions](https://www.lua.org/manual/5.4/manual.html#4.6),
