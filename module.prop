@@ -1,6 +1,6 @@
 id=memoryksu
 name=MemoryKSU
-version=0.4.0
-versionCode=4
+version=0.5.0
+versionCode=5
 author=MemoryKSU contributors
 description=Real-time memory inspection with a permission-gated Lua scripting framework, WebUI and a floating-button front-end. Never writes partitions or the boot chain.

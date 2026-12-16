@@ -120,9 +120,14 @@ can enable/run or stop/disable scripts and display their actual package read/wri
 it cannot approve a script, edit manifests, or access target memory itself. Approve script
 grants in the WebUI. Root administrators remain trusted.
 
-The companion keeps script metadata and console output in RAM only. A 15-second daemon
-lease bounds pending overlay messages; revocation, disabling and code replacement purge
-queued output. Disabling the module stops the daemon, and the companion hides its overlay
+The companion keeps script metadata and console output in RAM only. M5 persists just one
+private overlay-enabled lifecycle boolean; it is not a script grant and cannot enable or
+start any Lua script. Recovery still needs Android overlay access and approved KernelSU
+root before drawing. Explicit Stop or failed daemon/permission checks disable recovery;
+Android/OEM restrictions may require the user to reopen the app and press Start.
+
+A 15-second daemon lease bounds pending overlay messages; revocation, disabling and code
+replacement purge queued output. Disabling the module stops the daemon, and the companion hides its overlay
 on its next bounded poll. Uninstall removes the companion through Package Manager for the
 primary user, including its private Android lifecycle data.
 

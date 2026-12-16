@@ -46,10 +46,11 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     private static final int MAX_CONSOLE_CHARS = 32768;
     private static final int MAX_EVENTS = 64;
     private static final String ACTION_STOP = "com.memoryksu.companion.STOP_OVERLAY";
+    private static final String ACTION_SESSION_READY = "com.memoryksu.companion.OVERLAY_SESSION_READY";
     private static volatile String lastState = "Overlay service: stopped";
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final RootClient commands = new RootClient();
-    private final RootClient lease = new RootClient();
+    private RootClient commands;
+    private RootClient lease;
     private final AtomicBoolean shutdown = new AtomicBoolean();
     private final AtomicLong selectionVersion = new AtomicLong();
     private final AtomicInteger pendingEventCount = new AtomicInteger();
@@ -64,6 +65,8 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     private volatile long lastLeasePoll;
     private volatile String requestedSelection = "";
     private boolean runtimeStopped;
+    private boolean foreground;
+    private long lifecycleGeneration;
     private volatile boolean terminalError;
     private boolean attached;
     private boolean ready;
@@ -97,9 +100,13 @@ public final class OverlayService extends Service implements MiniMenuView.Action
 
     @Override public void onCreate() {
         super.onCreate();
-        setState("Starting overlay · approve the KernelSU root prompt if shown.");
+        // Runtime initialization waits for onStartCommand to validate the saved opt-in.
+    }
+
+    private void startRuntime() {
+        commands = new RootClient();
+        lease = new RootClient();
         try {
-            startForegroundNotification();
             if (!Settings.canDrawOverlays(this)) throw new IOException("Overlay access is disabled in Android Settings");
             // A public non-activity window context derived from this app, never another package:
             // https://developer.android.com/reference/android/content/Context#createWindowContext(android.view.Display,int,android.os.Bundle)
@@ -124,8 +131,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
             layout.y = dp(100);
             updateBounds();
             if (stopping) return;
-            windowManager.addView(menu.root, layout);
-            attached = true;
+            // Construct views now, but attach no window before the root/daemon handshake.
             menu.root.setOnApplyWindowInsetsListener((view, insets) -> {
                 main.post(() -> { if (!stopping) updateBounds(); });
                 return insets;
@@ -146,13 +152,41 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+        boolean userStop = intent != null && ACTION_STOP.equals(intent.getAction());
+        if (worker == null) lifecycleGeneration = OverlayLifecycle.generation();
+        String stopError = userStop ? OverlayLifecycle.disable(this) : "";
+        try {
+            // Honor startForegroundService's deadline even for a stale/disabled/recreated
+            // request; no root client, executor or window is initialized just to reject it.
+            // https://developer.android.com/reference/android/content/Context#startForegroundService(android.content.Intent)
+            if (!foreground) {
+                startForegroundNotification();
+                foreground = true;
+            }
+        } catch (RuntimeException failure) {
+            failClosed("Android refused foreground startup; open MemoryKSU and press Start explicitly. " +
+                safeMessage(failure) + (stopError.isEmpty() ? "" : " " + stopError));
+            return START_NOT_STICKY;
+        }
+        if (userStop || stopping || !OverlayLifecycle.isCurrent(this, lifecycleGeneration)) {
+            if (!stopError.isEmpty()) {
+                terminalError = true;
+                setState("Error · " + stopError);
+            }
             stopRuntime();
             stopSelf();
+            return START_NOT_STICKY;
         }
-        // M4 is explicitly user-started; automatic restart/recovery belongs to M5.
-        // https://developer.android.com/reference/android/app/Service#START_NOT_STICKY
-        return START_NOT_STICKY;
+        if (!Settings.canDrawOverlays(this)) {
+            failClosed("Overlay access is disabled. Restore access, then press Start explicitly.");
+            return START_NOT_STICKY;
+        }
+        if (worker == null) startRuntime(); // Duplicate Start preserves the active lease/clients.
+        // Null intents recover only the saved opt-in. The initial handshake is non-sticky;
+        // after authentication a single self-start updates this return mode, not the session.
+        // https://developer.android.com/reference/android/app/Service#START_STICKY
+        return ready && !stopping && OverlayLifecycle.isCurrent(this, lifecycleGeneration)
+            ? START_STICKY : START_NOT_STICKY;
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -207,6 +241,11 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     }
 
     @Override public void onClose() {
+        String error = OverlayLifecycle.disable(this);
+        if (!error.isEmpty()) {
+            terminalError = true;
+            setState("Error · " + error);
+        }
         stopRuntime();
         stopSelf();
     }
@@ -256,12 +295,32 @@ public final class OverlayService extends Service implements MiniMenuView.Action
                 if (!announced || !incoming.isEmpty()) {
                     main.post(() -> {
                         if (stopping) return;
+                        if (!OverlayLifecycle.isCurrent(this, lifecycleGeneration)) {
+                            stopRuntime();
+                            stopSelf();
+                            return;
+                        }
                         if (!ready) {
-                            ready = true;
-                            connection = "Connected · loading scripts…";
-                            setState("Overlay active · KernelSU root approved");
-                            requestRefresh();
-                            render();
+                            try {
+                                if (!Settings.canDrawOverlays(this))
+                                    throw new IOException("Overlay access was revoked during authentication");
+                                updateBounds();
+                                if (stopping) return;
+                                windowManager.addView(menu.root, layout);
+                                attached = true;
+                                ready = true;
+                                connection = "Connected · loading scripts…";
+                                setState("Overlay active · KernelSU root approved");
+                                // Already a foreground service: one lifecycle-only delivery
+                                // enables sticky recovery after health has been established.
+                                // https://developer.android.com/reference/android/content/Context#startService(android.content.Intent)
+                                startService(new Intent(this, OverlayService.class).setAction(ACTION_SESSION_READY));
+                                requestRefresh();
+                                render();
+                            } catch (Exception failure) {
+                                failClosed("Cannot restore authenticated floating controls: " + safeMessage(failure));
+                                return;
+                            }
                         }
                         receiveEvents(incoming);
                     });
@@ -289,6 +348,11 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             if (stopping) return;
+            if (!OverlayLifecycle.isCurrent(OverlayService.this, lifecycleGeneration)) {
+                stopRuntime();
+                stopSelf();
+                return;
+            }
             if (!Settings.canDrawOverlays(OverlayService.this)) {
                 failClosed("Overlay access was revoked in Android Settings.");
                 return;
@@ -573,10 +637,14 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         if (!shutdown.compareAndSet(false, true)) return;
         stopping = true; // Immediately rejects queued work and stale callbacks on every thread.
         terminalError = true;
-        lastState = "Error · " + message;
-        MainActivity.publishState(lastState);
-        commands.cancel();
-        lease.cancel();
+        String persistenceFailure = OverlayLifecycle.disableIfCurrent(this, lifecycleGeneration);
+        if (persistenceFailure != null) {
+            lastState = "Error · " + message + " Recovery disabled; open MemoryKSU and press Start explicitly." +
+                (persistenceFailure.isEmpty() ? "" : " " + persistenceFailure);
+            MainActivity.publishState(lastState);
+        }
+        if (commands != null) commands.cancel();
+        if (lease != null) lease.cancel();
         main.post(() -> {
             stopRuntime();
             stopSelf();
@@ -584,14 +652,20 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     }
 
     private void stopRuntime() {
-        if (runtimeStopped) return;
+        if (runtimeStopped) {
+            // A queued startForegroundService can arrive while a prior stop is awaiting
+            // destruction. Its brief promotion must be removed even after runtime cleanup.
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            foreground = false;
+            return;
+        }
         runtimeStopped = true;
         stopping = true;
         shutdown.set(true);
         ready = false;
         main.removeCallbacksAndMessages(null);
-        commands.cancel();
-        lease.cancel();
+        if (commands != null) commands.cancel();
+        if (lease != null) lease.cancel();
         if (worker != null) worker.shutdownNow();
         if (leaseWorker != null) leaseWorker.shutdownNow();
         events.clear();
@@ -606,19 +680,23 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         NotificationManager manager = getSystemService(NotificationManager.class);
         for (int i = 0; i < EVENT_NOTIFICATION_COUNT; ++i) manager.cancel(EVENT_NOTIFICATION_BASE + i);
         stopForeground(STOP_FOREGROUND_REMOVE);
-        if (!terminalError) setState("Overlay service: stopped");
+        foreground = false;
+        // Android teardown is not a user Stop; preserve the saved opt-in on OS destruction.
+        if (!terminalError) setState(OverlayLifecycle.enabled(this)
+            ? "Overlay service stopped by Android · recovery remains enabled; press Start if controls do not return"
+            : "Overlay service: stopped · automatic recovery disabled");
     }
 
     private void startForegroundNotification() {
-        // User-started visible controls are declared specialUse, with their concrete subtype in
-        // the manifest. No background-start exemption or automatic permission grant is assumed.
+        // User-enabled controls are specialUse, with their concrete subtype in the manifest.
+        // Recovery uses only Android's documented lifecycle/exemptions, never a permission grant.
         // https://developer.android.com/develop/background-work/services/fgs/service-types#special-use
         // https://developer.android.com/develop/ui/views/notifications/channels
         NotificationManager manager = getSystemService(NotificationManager.class);
         for (int i = 0; i < EVENT_NOTIFICATION_COUNT; ++i) manager.cancel(EVENT_NOTIFICATION_BASE + i);
         NotificationChannel controls = new NotificationChannel(CHANNEL_ID, "Floating script controls",
             NotificationManager.IMPORTANCE_LOW);
-        controls.setDescription("Active only while your user-started floating controls are running.");
+        controls.setDescription("Active while your user-enabled floating controls are starting, running or recovering.");
         manager.createNotificationChannel(controls);
         NotificationChannel output = new NotificationChannel(EVENTS_CHANNEL, "Script notifications",
             NotificationManager.IMPORTANCE_DEFAULT);
@@ -630,7 +708,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         Notification notification = new Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("MemoryKSU floating controls")
-            .setContentText("Tap MK for scripts/console. Stop removes the overlay and closes its output session.")
+            .setContentText("User-enabled controls. Stop hides the overlay, closes its session and disables recovery.")
             .setContentIntent(openActivity())
             .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
@@ -646,7 +724,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         return PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    private void setState(String value) {
+    static void setState(String value) {
         lastState = value;
         MainActivity.publishState(value);
     }

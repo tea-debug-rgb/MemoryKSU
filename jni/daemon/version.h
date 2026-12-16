@@ -4,7 +4,7 @@
 // when they differ.
 #pragma once
 
-#define MEMK_VERSION "0.4.0"
+#define MEMK_VERSION "0.5.0"
 
 // Build identifier ("git describe --always --dirty") written by build.sh into
 // build/generated/memk_build_id.h; "unknown" outside of a build.sh run.

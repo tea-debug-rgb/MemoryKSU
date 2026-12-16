@@ -22,6 +22,7 @@ public final class MainActivity extends Activity {
 
     private TextView overlayStatus;
     private TextView serviceStatus;
+    private TextView recoveryStatus;
     private Button overlayButton;
     private Button notificationButton;
     private Button startButton;
@@ -95,12 +96,18 @@ public final class MainActivity extends Activity {
         action = matchWrap(); action.topMargin = dp(10);
         card.addView(startButton, action);
         stopButton = makeButton("Stop floating button", 0xff263532, fg);
-        stopButton.setOnClickListener(view -> {
-            stopService(new Intent(this, OverlayService.class));
-            publishState("Overlay service: stopped");
-        });
+        stopButton.setOnClickListener(view ->
+            OverlayLifecycle.stop(this, "Overlay service: stopped · automatic recovery disabled"));
         action = matchWrap(); action.topMargin = dp(8);
         card.addView(stopButton, action);
+        recoveryStatus = text(OverlayLifecycle.setupState(this), 13, muted);
+        recoveryStatus.setPadding(0, dp(14), 0, dp(8));
+        card.addView(recoveryStatus, matchWrap());
+        TextView recoveryInfo = text("Start remembers only your overlay-enabled choice for Android user0. Android may restore healthy controls after process death or a user-initiated framework restart; boot and app-update recovery are best effort after unlock. Root access and a running module daemon are still required. Stop, failed checks or revoked overlay access disable recovery. Scripts are never started automatically.", 13, muted);
+        card.addView(recoveryInfo, matchWrap());
+        TextView manualRecovery = text("Android/OEM startup limits or missing broadcasts can leave controls stopped. If that happens, open this app, check overlay access and KernelSU approval, then press Start explicitly. Android force-stop blocks recovery until you interact with this app; on Android 15+ reopening can trigger boot recovery of your saved opt-in. Use Stop floating button to keep controls off.", 13, muted);
+        manualRecovery.setPadding(0, dp(10), 0, 0);
+        card.addView(manualRecovery, matchWrap());
 
         TextView boundary = text("MemoryKSU · SAFETY BOUNDARY", 13, accent);
         boundary.setPadding(0, dp(24), 0, dp(8));
@@ -139,21 +146,10 @@ public final class MainActivity extends Activity {
     }
 
     private void startOverlay() {
-        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
-            publishState("Grant overlay access in Android Settings, then return here.");
-            openOverlaySettings();
-            return;
-        }
         // POST_NOTIFICATIONS is not a prerequisite for starting a foreground service:
         // https://developer.android.com/develop/ui/views/notifications/notification-permission
-        Intent intent = new Intent(this, OverlayService.class);
-        try {
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
-            else startService(intent);
-            publishState("Starting overlay · approve the KernelSU root prompt if shown.");
-        } catch (Exception failure) {
-            publishState("Could not start overlay: " + failure.getMessage());
-        }
+        OverlayLifecycle.requestStart(this, true);
+        updateControls();
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
@@ -186,7 +182,11 @@ public final class MainActivity extends Activity {
     }
 
     private void updateControls() {
-        boolean allowed = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this);
+        boolean allowed = Settings.canDrawOverlays(this);
+        boolean primaryUser = OverlayLifecycle.isPrimaryUser(this);
+        if (!allowed && OverlayLifecycle.enabled(this))
+            OverlayLifecycle.stop(this, "Overlay access was revoked. Restore access, then press Start explicitly.");
+        recoveryStatus.setText(OverlayLifecycle.setupState(this));
         overlayStatus.setText(allowed ? "Overlay access: allowed" : "Overlay access: not granted");
         overlayStatus.setTextColor(allowed ? 0xff8ee6cb : 0xffe2b77e);
         overlayButton.setText(allowed ? "Manage overlay access" : "Allow overlay access");
@@ -196,8 +196,8 @@ public final class MainActivity extends Activity {
             notificationButton.setText(notifications ? "Notification permission: allowed" : "Allow notifications (optional)");
             notificationButton.setEnabled(!notifications);
         }
-        startButton.setEnabled(allowed);
-        if (allowed) startButton.setAlpha(1f);
+        startButton.setEnabled(allowed && primaryUser);
+        if (allowed && primaryUser) startButton.setAlpha(1f);
         else startButton.setAlpha(0.48f);
     }
 
@@ -205,7 +205,10 @@ public final class MainActivity extends Activity {
         MainActivity activity = visibleActivity;
         if (activity == null) return;
         activity.main.post(() -> {
-            if (activity.serviceStatus != null) activity.serviceStatus.setText(value);
+            if (activity.serviceStatus != null) {
+                activity.serviceStatus.setText(value);
+                activity.updateControls();
+            }
         });
     }
 

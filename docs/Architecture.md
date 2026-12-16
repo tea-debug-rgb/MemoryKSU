@@ -1,6 +1,6 @@
 # Architecture — MemoryKSU
 
-> Version 0.4.0 ships M4: WebUI plus a separate source-built companion overlay.
+> Version 0.5.0 adds permission-gated companion lifecycle recovery, without injection.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components
@@ -14,7 +14,7 @@
 | IPC server and wire protocol | `jni/ipc` | M2 | root-only administrative transport |
 | WebUI | `webroot/` | M3 | Home / Scripts / Console / History, native KernelSU bridge |
 | Android overlay companion | `frontend/` | M4 | separately approved overlay app; public SDK, no injection |
-| Zygote soft-reboot resilience | `jni/daemon/supervisor.*`, companion service | M5 | planned and requires actual device restart test |
+| Zygote soft-reboot resilience | detached daemon, companion service/lifecycle receiver | M5 | Android-managed recovery with an explicit manual fallback; verify with before/after observer |
 
 ## Module layout
 
@@ -451,7 +451,51 @@ denial/revocation or lost Android overlay access stops the service and removes i
 Stop closes the session best effort; a killed app leaves only the bounded expiring lease.
 Module disable stops the daemon; the app notices on its next bounded poll. Uninstall
 force-stops/removes only this primary-user package through Package Manager, without `-k`.
-M4 does not auto-restart the app or claim zygote-restart recovery; M5 remains separate.
+A new session never restarts Lua VMs or replays previously drained UI output.
+
+### Lifecycle recovery (M5)
+
+The app persists one boolean only: `overlay_lifecycle.enabled` in its normal primary-user
+private `SharedPreferences`. This is the package lifecycle-data exception in `AGENTS.md`
+§1.4, not a second script/grant/history store. First installation or upgrade from M4 defaults
+to disabled until the user presses Start.
+
+- Explicit **Start floating button** saves enabled intent before starting the service.
+- Activity, menu and notification **Stop** controls save disabled intent, even if the
+  service is absent. Permission/root/daemon failures disable recovery and hide the window.
+- Ordinary Android destruction does not erase enabled intent. An enabled started service
+  uses `START_STICKY`; Android may recreate it with a null intent. This is not a guarantee
+  after `system_server` itself dies.
+- A non-exported receiver handles only protected `BOOT_COMPLETED` and
+  `MY_PACKAGE_REPLACED` broadcasts. It requests recovery only for prior enabled intent
+  and current overlay access; it does not run before credential unlock, grant permissions,
+  launch an activity, start the daemon or run scripts.
+- A recovery service must authenticate through approved KernelSU `su` and obtain a fresh
+  daemon lease before attaching its actual overlay window.
+- Expected Android background-start restrictions produce recovery guidance rather than
+  retries. The setup activity never directly starts controls without Start. Force-stop
+  remains Android's boundary; the app does not fight it. Android's [stopped-package contract](https://developer.android.com/about/versions/15/behavior-changes-all#enhanced-stop-states)
+  requires user interaction before the package leaves that state. Android 15+ sends
+  `BOOT_COMPLETED` on that interaction too, so reopening may resume saved enabled intent.
+  Use the companion's own Stop to durably disable recovery, including after reopening.
+
+Lifecycle writes check `SharedPreferences.Editor.commit()`. A failed Stop write disables
+this process and attempts deletion of only that preference file. If storage refuses both
+operations, durable disabled intent cannot be guaranteed across process death: the UI
+reports the failure and asks the user to force-stop the companion in Android Settings
+until storage works. No whole-app data reset or additional persistent sentinel is used.
+
+The daemon already runs detached with parent PID 1; it has no zygote/app dependency.
+A root lease expires after frontend loss without injecting or loading dex anywhere.
+Its surviving PID/start-time, unchanged kernel boot ID, changed framework identities and
+unchanged bundle/grant digests are the evidence required by `tools/test_m5.py`.
+A full device boot or a replaced daemon cannot pass as zygote-only survival.
+
+Android/OEM boot delivery, autostart and foreground-service policies can suppress recovery.
+If the button is absent after Android returns and the primary user unlocks, check overlay
+special access, KernelSU approval and module status, then open the companion and press
+Start. Record this as **manual recovery**, never automatic re-attachment. The observer
+does not initiate any framework/device restart.
 
 ### Android companion API register
 
@@ -467,6 +511,10 @@ M4 does not auto-restart the app or claim zygote-restart recovery; M5 remains se
 | Application-derived window context, primary display, monotonic heartbeat | [Context.createWindowContext](https://developer.android.com/reference/android/content/Context#createWindowContext(android.view.Display,int,android.os.Bundle)), [DisplayManager](https://developer.android.com/reference/android/hardware/display/DisplayManager), [SystemClock](https://developer.android.com/reference/android/os/SystemClock) |
 | ProcessBuilder, Process timeouts/destruction, bounded input reading | [ProcessBuilder](https://developer.android.com/reference/java/lang/ProcessBuilder), [Process](https://developer.android.com/reference/java/lang/Process), [InputStream](https://developer.android.com/reference/java/io/InputStream), [concurrency](https://developer.android.com/reference/java/util/concurrent/package-summary) |
 | JSON response decoding | [JSONObject](https://developer.android.com/reference/org/json/JSONObject), [JSONArray](https://developer.android.com/reference/org/json/JSONArray) |
+| Lifecycle enabled intent, durable write result, scoped preference deletion | [SharedPreferences](https://developer.android.com/reference/android/content/SharedPreferences), [Editor.commit](https://developer.android.com/reference/android/content/SharedPreferences.Editor#commit()), [Context.deleteSharedPreferences](https://developer.android.com/reference/android/content/Context#deleteSharedPreferences(java.lang.String)) |
+| Android-managed started-service recreation | [Service.START_STICKY](https://developer.android.com/reference/android/app/Service#START_STICKY), [background-start restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start) |
+| Protected boot/package replacement recovery | [BroadcastReceiver](https://developer.android.com/reference/android/content/BroadcastReceiver), [Intent broadcast actions](https://developer.android.com/reference/android/content/Intent), [Android 15 boot restrictions](https://developer.android.com/about/versions/15/behavior-changes-15#fgs-boot-completed) |
+| Primary-user lifecycle persistence guard | [UserManager.isSystemUser](https://developer.android.com/reference/android/os/UserManager#isSystemUser()) |
 | Package Manager install from stdin, `path`, uninstall `--user 0`; activity launch/force-stop | [ADB shell tools](https://developer.android.com/tools/adb#pm), [AOSP Android 16 package shell implementation](https://github.com/aosp-mirror/platform_frameworks_base/blob/android16-release/services/core/java/com/android/server/pm/PackageManagerShellCommand.java) |
 | KernelSU per-app `su` approval | [app profiles](https://kernelsu.org/guide/app-profile.html) |
 | SDK APK compile/dex/align/sign | [aapt2](https://developer.android.com/tools/aapt2), [d8](https://developer.android.com/tools/d8), [zipalign](https://developer.android.com/tools/zipalign), [apksigner](https://developer.android.com/tools/apksigner) |

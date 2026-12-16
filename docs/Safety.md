@@ -3,7 +3,7 @@
 This is the user-facing form of the rules in `AGENTS.md` §1 and §2. `AGENTS.md` is the
 binding text; if this page and `AGENTS.md` ever disagree, `AGENTS.md` wins.
 
-> Version 0.4.0 includes a companion APK. Only an explicit WebUI action installs or updates it;
+> Version 0.5.0 includes a companion APK. Only an explicit WebUI action installs or updates it;
 > Android overlay access and KernelSU root access still require separate approval.
 
 ## What MemoryKSU never does
@@ -44,6 +44,10 @@ The sandbox is root-owned with mode `0700`. KernelSU assigns module file labels 
 the daemon executable to mode `0755`. APK installation streams only the fixed source-built
 companion to Package Manager for user 0; it never grants Android permissions or root access.
 The app has no memory-access implementation and does not inject code into another package.
+Its only private application-written state is one overlay-enabled lifecycle boolean, inside
+the approved user-0 package directory. Scripts, Lua approvals, RAM contents and history
+remain outside that private directory. Android-controlled recovery never initiates a device
+or framework restart and never starts Lua scripts.
 
 ## How memory writes are gated
 
@@ -94,8 +98,13 @@ removal. The uninstall hook stops the daemon, removes `com.memoryksu.companion` 
 through Package Manager without retaining app data, then removes `/data/adb/memoryksu/`.
 No other package is removed. If Package Manager refuses removal, the hook reports the
 failure; remove the companion from Android Settings. Disable/removal flags stop the daemon;
-the companion hides its window when its bounded health check loses access. No background
-restart or injection is used for M4; restart the floating button explicitly after recovery.
+the companion hides its window and disables recovery when its bounded health check loses
+access. Only previously user-enabled intent may request Android-managed recovery after
+process death, protected boot completion or an APK update. Overlay access and root/daemon
+authentication must succeed before drawing resumes. Android/OEM policies can still require
+opening the companion and pressing Start. Explicit Stop disables recovery; force-stop is
+not bypassed. If Android cannot durably save Stop because storage is failing, the app
+reports that limitation and directs the user to force-stop it until storage works.
 
 ## Why the module cannot cause a boot loop
 

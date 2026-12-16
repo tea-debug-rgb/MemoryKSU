@@ -77,6 +77,8 @@ MemoryKSU/
 │   │   └── values/colors.xml                  # companion mint/dark icon palette
 │   ├── src/com/memoryksu/companion/
 │   │   ├── MainActivity.java   # explicit Android special-access and root setup
+│   │   ├── OverlayLifecycle.java # one private user-enabled lifecycle boolean; fail-closed Stop
+│   │   ├── RecoveryReceiver.java # protected boot/package-update recovery; never starts scripts
 │   │   ├── OverlayService.java # user-started overlay, daemon lease and UI output
 │   │   ├── MiniMenuView.java   # draggable button, toggles, grant badges and console
 │   │   └── RootClient.java     # bounded shell-quoted administration through approved su
@@ -115,6 +117,7 @@ MemoryKSU/
     ├── m2_fixture.cpp          # non-root controlled memory target for M2 device tests
     ├── test_m3.py              # imports, stale approvals, console cursors and durable history
     ├── test_m4.py              # leased UI output, revocation, bounds, UTF-8 and expiry
+    ├── test_m5.py              # read-only checkpoints around a user-initiated zygote restart
     ├── test_webui.mjs          # root bridge quoting, upload boundaries and failure checks
     └── webui_test_server.mjs   # host-only browser → actual device transport; never shipped
 ```
@@ -160,6 +163,12 @@ run/control.sock         root-only daemon IPC
 state/writes.log         write-ahead log of every memory write (M1)
 state/                   grants and persisted run state (M2)
 ```
+
+The companion's only application-written private persistence is
+`/data/user/0/com.memoryksu.companion/shared_prefs/overlay_lifecycle.xml`: one `enabled`
+boolean recording the user's overlay lifecycle intent. Android owns the package's other
+lifecycle artifacts. No scripts, Lua grants, target memory, console contents or history
+are stored in the companion package.
 
 ## Conventions
 

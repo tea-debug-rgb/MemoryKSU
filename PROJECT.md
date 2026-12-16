@@ -1,6 +1,6 @@
 # PROJECT.md — MemoryKSU Project Description
 
-**MemoryKSU** is a KernelSU module for rooted Android devices. Version 0.4.0 ships the
+**MemoryKSU** is a KernelSU module for rooted Android devices. Version 0.5.0 ships the
 C++ daemon, sandboxed Lua scripts, KernelSU WebUI and a source-built signed companion APK.
 The companion is installed or updated only through an explicit WebUI action; it is never
 injected into another process.
@@ -77,14 +77,25 @@ See the [host decision](docs/Architecture.md#android-companion-app-m4-design).
 
 ## Soft reboot resilience (M5)
 
-A zygote-only restart ("soft reboot") restarts app processes and `system_server`, but not
-the daemon started from KernelSU's `service.sh`. M5 must verify on an actual zygote restart
-that the daemon and persisted script state survive, Android's foreground-service lifecycle
-restarts or retains the companion when appropriate, and the app restores the overlay only
-when the user previously enabled it and both Android special access and KernelSU root remain
-granted. No daemon-side dex loader or cross-process injection is planned. If Android/OEM
-lifecycle policy does not restart the app service, the recovery UI and user action must be
-documented; do not silently claim automatic re-attachment.
+A zygote-only restart ("soft reboot") replaces app processes and `system_server`. The
+detached daemon is intended to survive: verification must compare its PID and process
+start time, not merely find another running daemon. Installed bundles, approvals and script
+enablement remain in the root sandbox; Lua globals and target-process identities are not
+serialized or replayed.
+
+The companion remembers only the user's overlay-enabled lifecycle boolean in its approved
+primary-user private data. Android sticky-service recovery and protected boot/package-update
+broadcasts may restore that enabled service. Actual drawing waits for Android overlay access
+and a root-authenticated live daemon session. Explicit Stop and failed permission/daemon
+checks disable recovery. Android force-stop blocks recovery until user interaction;
+on Android 15+, reopening can deliver a boot broadcast and resume saved enabled intent.
+Use the companion's Stop control to keep controls off. Nothing grants root, starts scripts,
+injects code or restarts Android automatically.
+
+Android/OEM lifecycle restrictions can suppress recovery. The setup screen explains the
+manual path: open the companion and press Start after checking overlay access, KernelSU
+root and the module daemon. Actual zygote tests are user-initiated; project tools only
+observe before/after state and distinguish automatic from manual recovery.
 
 ## Supported environments
 

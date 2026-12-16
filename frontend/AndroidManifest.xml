@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:allowBackup="false"
@@ -23,6 +24,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name=".RecoveryReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".OverlayService"
             android:exported="false"
@@ -30,7 +39,7 @@
             android:stopWithTask="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-started, continuously visible floating script controls, live console and script alerts; polls a leased root-only local daemon session until the user stops it. No boot or automatic restart." />
+                android:value="User-enabled, continuously visible floating script controls, live console and script alerts; polls a leased root-only local daemon session. Best-effort recovery of the saved overlay opt-in after process death, unlocked boot or app replacement; requires overlay access and a fresh root-authenticated daemon session. Stop or failed checks disable recovery. Never starts scripts or the daemon." />
         </service>
     </application>
 </manifest>
