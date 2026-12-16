@@ -1,6 +1,6 @@
 # PROJECT.md — MemoryKSU Project Description
 
-**MemoryKSU** is a KernelSU module for rooted Android devices. Version 0.5.0 ships the
+**MemoryKSU** is a KernelSU module for rooted Android devices. Version 0.6.0 ships the
 C++ daemon, sandboxed Lua scripts, KernelSU WebUI and a source-built signed companion APK.
 The companion is installed or updated only through an explicit WebUI action; it is never
 injected into another process.
@@ -35,17 +35,17 @@ The daemon owns Lua execution, permission decisions, memory access and audit rec
   as read/write badges). Runtime permission checks are enforced in C++ on **every** call,
   fail-closed.
 
-API categories (full, exampled reference will live in `docs/Lua-API.md`, sorted by
-category):
+The [Lua reference](docs/Lua-API.md) includes a first-script walkthrough, categorized
+signatures, return values, examples, limits and exact permissions:
 
-| Category | Representative calls (names indicative) | Permission gate |
+| Category | Representative calls | Permission gate |
 |---|---|---|
-| `proc` | `proc.list()`, `proc.by_package(name)`, `proc.modules(pid)` | — |
+| `proc` | `proc.list()`, `proc.by_package(name)`, `proc.modules(pid)` | discovery: implicit metadata; modules: target `read` |
 | `mem` | `mem.attach(pid)`, `mem.regions()`, `mem.read(addr, n)`, `mem.write(addr, data)`, `mem.scan(pattern)` | `read` / `write` per package |
 | `log` | `log.i/w/e(tag, msg)` | `logs` |
 | `ui` | `ui.toast(msg)`, `ui.notify(title, body)` | `overlay` |
 | `io` | `io.readfile/writefile` — restricted to the script's own sandbox dir | `sandbox-io` |
-| `script` | `script.stop()`, `script.state()` | implicit |
+| `script` | `script.state()`, `script.stop()`, `script.sleep(milliseconds)` | implicit lifecycle |
 
 Docs must be outgoing and easy to understand: category index page, per-function signature,
 one minimal example each, and the exact permission required.
@@ -97,6 +97,17 @@ manual path: open the companion and press Start after checking overlay access, K
 root and the module daemon. Actual zygote tests are user-initiated; project tools only
 observe before/after state and distinguish automatic from manual recovery.
 
+## Getting started
+
+1. [Build and install](docs/Build.md) the module; the companion is optional for non-overlay scripts.
+2. Follow the [Lua reference](docs/Lua-API.md) to create and import your first script.
+3. Review [Permissions](docs/Permissions.md) before approving access.
+4. Read [Safety and removal](docs/Safety.md) before testing memory writes or uninstalling.
+
+Bundled references cover logging, read-only mappings, read-only scan/watch, overlay output
+and binary sandbox files. Memory-write examples require a controlled target; no bundled
+sample requests write access to System UI.
+
 ## Supported environments
 
 - KernelSU module slot (primary). APatch/Magisk-compat later, non-goal for v1.
@@ -116,6 +127,7 @@ observe before/after state and distinguish automatic from manual recovery.
 All safety rules live in `AGENTS.md` and override everything else: absolutely no writes to
 bootloader-protected partitions or images (boot, init_boot, vendor_boot, dtbo, vbmeta/AVB,
 recovery, preloader, lk, tee, modem, efs, persist...), no raw block-device writes at all,
-persistence confined to `/data/adb/memoryksu/`, full uninstallability, no reboots triggered
-by the module, and fail-closed permissions. The project must remain brick-proof on both
-rooted device classes.
+script/runtime persistence confined to `/data/adb/memoryksu/`, and companion installation
+and lifecycle data confined to the separately approved package-managed paths. Uninstall
+and its failure cases are described in [Safety](docs/Safety.md). The module never triggers
+a reboot and permissions fail closed. The boot-chain policy applies to both rooted device classes.

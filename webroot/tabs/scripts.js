@@ -104,8 +104,9 @@ export function mount(container) {
   const list = el('div', {className: 'stack script-list'});
   const sample = el('select', {id: 'sample-select', 'aria-label': 'Bundled sample'},
     el('option', {value: '01-hello'}, 'Hello · logs only'), el('option', {value: '02-regions'}, 'Regions · read-only'),
-    el('option', {value: '03-watch-value'}, 'Watch value · read + optional write'),
-    el('option', {value: '04-overlay'}, 'Overlay · messages + live console'));
+    el('option', {value: '03-watch-value'}, 'Watch value · read-only'),
+    el('option', {value: '04-overlay'}, 'Overlay · messages + live console'),
+    el('option', {value: '05-sandbox-io'}, 'Sandbox files · binary round-trip'));
   container.append(el('div', {className: 'section-title'}, el('div', {}, el('h2', {}, 'Scripts'), el('p', {className: 'muted'}, 'Install, review, then enable.')),
       button('Install from files', installDialog, 'primary')),
     el('article', {className: 'card'}, el('h3', {}, 'Reference scripts'), el('p', {className: 'muted small'}, 'Bundled sources are installed disabled. Select a sample to explore the API.'),

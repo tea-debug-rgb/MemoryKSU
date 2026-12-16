@@ -107,8 +107,9 @@ MemoryKSU/
 ├── scripts/samples/            # Runnable reference scripts (AGENTS §6.4 — stay in sync)
 │   ├── 01-hello/               # script.lua + manifest.conf (logs only)
 │   ├── 02-regions/             # read: list regions of a granted package
-│   ├── 03-watch-value/         # read+scan+watch example (write-gated variant included)
-│   └── 04-overlay/             # granted toast/notification and live console example
+│   ├── 03-watch-value/         # read-only scan/watch example; no write request
+│   ├── 04-overlay/             # granted toast/notification and live console example
+│   └── 05-sandbox-io/          # binary file round-trip in the script's private sandbox
 │
 └── tools/                      # dev helpers (adb smoke tests, zygote soft-reboot test script)
     ├── module_zip.py           # deterministic zip packer + post-build checks (build.sh / verify.sh)
