@@ -1,6 +1,6 @@
 # Architecture — MemoryKSU
 
-> Version 0.5.0 adds permission-gated companion lifecycle recovery, without injection.
+> Version 0.6.0 documents the shipped Lua API and includes permission-scoped reference scripts.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components
@@ -10,11 +10,12 @@
 | Installer and boot hooks | `module.prop`, `*.sh` | M0 | hot install and hooks exercised on device |
 | Daemon process: start/stop/status, single instance, module-flag watch | `jni/daemon`, `jni/log`, `jni/util` | M0 | lifecycle exercised on device |
 | Memory core: checked reads/writes, regions, process identity, write-ahead log | `jni/mem` | M1 | round-trip helper and cross-domain reads exercised on device |
-| Lua 5.4 host, manifests, permission engine, Lua bindings | `jni/script`, `jni/perms`, `jni/bridge`, `jni/lua54` | M2 | implemented; UI delivery remains M4 |
+| Lua 5.4 host, manifests, permission engine, Lua bindings | `jni/script`, `jni/perms`, `jni/bridge`, `jni/lua54` | M2 | implemented; UI output uses the leased companion transport |
 | IPC server and wire protocol | `jni/ipc` | M2 | root-only administrative transport |
 | WebUI | `webroot/` | M3 | Home / Scripts / Console / History, native KernelSU bridge |
 | Android overlay companion | `frontend/` | M4 | separately approved overlay app; public SDK, no injection |
 | Zygote soft-reboot resilience | detached daemon, companion service/lifecycle receiver | M5 | Android-managed recovery with an explicit manual fallback; verify with before/after observer |
+| Authoring reference and runnable samples | `docs/`, `scripts/samples/` | M6 | categorized API, approval workflow, build/safety guides and least-privilege examples |
 
 ## Module layout
 
@@ -29,7 +30,7 @@ post-fs-data.sh    early stage: creates the sandbox root (root, 0700)
 service.sh         late_start stage: starts the daemon (idempotent)
 hotinstall.sh      hot install: restarts the daemon from the new version
 action.sh          manager "Action" button: prints the status, starts a stopped daemon
-uninstall.sh       stops the daemon, removes the sandbox
+uninstall.sh       stops the daemon; removes the companion through Package Manager, then the sandbox
 bin/memk-sud       arm64 PIE executable: the whole native back-end
 ```
 
@@ -61,7 +62,7 @@ state/writes.log   write-ahead log: intent and outcome of every memory write
 | Boot, late_start service stage | `service.sh` | `memk-sud start --module-dir "$MODDIR"` |
 | Install or update with hot install | `customize.sh` → `hotinstall.sh` | `memk-sud stop`, then `start` |
 | Manager "Action" button | `action.sh` | `memk-sud status`; `start` when it is not running |
-| KernelSU soft reboot (`ksud soft-reboot`) | `service.sh` runs again | start is idempotent. M5 recovery remains unverified. |
+| User-initiated framework restart | detached daemon; Android companion lifecycle | original daemon can survive; any later hook start is idempotent, not proof of survival. See the M5 observer below. |
 
 Hot install is requested by `customize.sh` when the installer exports
 `KSU_HAS_HOT_INSTALL=true` ([contract](https://kernelsu.org/guide/module.html#hot-install),
@@ -435,8 +436,9 @@ revocation, and live grants are checked again under that lock.
 
 One 15-second monotonic lease, at most 64 queued events. Message limits are 256 title bytes,
 2,048 body bytes; valid UTF-8, no NUL. No lease, queue overflow or missing grant raises an
-explicit Lua error. Success acknowledges enqueue only, not Android display. Approval
-reductions, disabling, resetting, removal and replacement purge affected script events.
+explicit Lua error. Success acknowledges enqueue only, not Android display. Revoking the
+overlay capability, disabling, resetting, removal and replacement purge affected script events.
+Reducing another permission while keeping overlay approved does not purge overlay events.
 Poll drains exactly once; a broken transport can lose an accepted event, never replay it.
 Any root administrator may replace the session; root remains a trusted principal.
 
@@ -446,7 +448,8 @@ six-second attributed output cards for `toast` and `notify`, including while col
 otherwise its card explicitly reports blocked notification delivery. Notification permission
 is optional for the foreground service. The companion holds at most 64 display events and
 eight rotating notifications (60-second expiry). A later grant change cannot retract events
-already drained into the companion; daemon-queued events are purged. Daemon unavailability, root
+already drained into the companion; overlay revocation purges daemon-queued events.
+Daemon unavailability, root
 denial/revocation or lost Android overlay access stops the service and removes its window.
 Stop closes the session best effort; a killed app leaves only the bounded expiring lease.
 Module disable stops the daemon; the app notices on its next bounded poll. Uninstall
