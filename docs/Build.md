@@ -159,8 +159,8 @@ length limit for 16 KiB hex upload chunks. Device tests refuse to overwrite exis
    Its console, attributed transient message and notification demonstrate actual delivery.
 
 Stopping the button, losing root/daemon access or revoking Android overlay access removes
-the window. Reopen the app and start it again after recovery. No app data stores scripts or
-history. Zygote recovery is M5 and is not exercised by M4 tests.
+the window. No app data stores scripts or history. M5 remembers only overlay lifecycle
+intent; permission/daemon failures disable recovery until the user presses Start again.
 
 With the companion stopped, run the focused daemon/UI transport checks:
 
@@ -175,6 +175,55 @@ then removes its script. It does not test Android rendering; verify the actual p
 separately. Host WebUI checks cover explicit installation, secondary-user refusal and package
 installation errors. Do not use global permission grants, app-op edits or SELinux changes to
 bypass the real Android/KernelSU consent screens.
+
+### Lifecycle and zygote resilience (M5)
+
+Update the module and companion, then press **Start floating button** once. M4 did not
+persist enabled intent, so upgrading alone must not opt the user into recovery.
+
+Before testing a framework restart, save your work on the phone. The restart must be
+initiated personally by the user, outside this project. It replaces Android app/framework
+processes, can disconnect wireless ADB, and may affect temporary-root availability.
+MemoryKSU, its tests and its documentation never execute restart commands.
+
+Capture a baseline while the daemon and overlay are healthy:
+
+```sh
+python tools/test_m5.py prepare --adb <adb> --serial <serial> --checkpoint build/m5-checkpoint.json
+```
+
+The user then initiates their chosen zygote-only restart and unlocks Android user 0 when
+it returns. Allow Android's boot broadcasts to finish: a visible launcher does not mean
+delivery is complete, and overlay recovery can be delayed. Do not open the companion or
+press Start before automatic-recovery observation.
+Reconnect the same authorized ADB device if necessary, then run (use its current
+transport name for `--serial`; the kernel boot ID must still match):
+
+```sh
+python tools/test_m5.py verify --adb <adb> --serial <serial> --checkpoint build/m5-checkpoint.json --expect-overlay visible
+```
+
+The observer is a point-in-time check, not a recovery trigger. If a snapshot is taken before
+boot delivery completes, retain the checkpoint and verify again after the button returns;
+do not classify a manual Start as automatic recovery.
+
+The observer never changes app/module/script state. It requires the same kernel boot ID,
+a changed zygote and `system_server` identity, the original daemon PID **and start time**,
+and unchanged installed bundle/approval/enablement state. A new daemon, a full device boot
+or merely killing/reopening the companion cannot pass as zygote survival.
+
+For a deliberately stopped overlay, use `--expect-overlay hidden` and a separate
+`--checkpoint build/m5-stopped.json` in **both** phases after pressing Stop.
+No stopped intent may restore a window. Sticky
+process-death recovery can be checked separately by terminating only the companion process,
+never any framework process; it is not a replacement for the real zygote observation.
+
+If Android/OEM policy suppresses recovery, record the missing automatic overlay first.
+Check Android overlay access, KernelSU root and module status, then explicitly open the
+companion and press Start. The observer's `--recovery manual` classification must be used
+for this case; manual recovery is not automatic success. Force-stop is never bypassed.
+Do not change global SELinux policy, global lifecycle settings or write cgroups to make
+a test pass. Android restriction/storage errors are shown in the companion setup screen.
 
 ### M2 device regression checks
 
