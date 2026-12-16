@@ -5,6 +5,8 @@ any structural change updates this file in the same commit).
 
 ```
 MemoryKSU/
+├── README.md                  # GitHub landing page, setup, support and documentation links
+├── LICENSE                    # MemoryKSU MIT license; packaged as licenses/MemoryKSU.txt
 ├── AGENTS.md                  # Binding ruleset (bootloader safety, permissions, standards)
 ├── PROJECT.md                 # This project's full description & spec
 ├── PROMPT.md                  # Oh My Pi kickoff prompt (this file set's entry point)
@@ -144,6 +146,7 @@ module.prop  customize.sh  post-fs-data.sh  service.sh  hotinstall.sh  action.sh
 bin/memk-sud             arm64-v8a executable, the whole native back-end
 companion/companion.apk  signed source-built APK; installed only by explicit WebUI action
 licenses/Lua.txt        Lua redistribution notice
+licenses/MemoryKSU.txt  project MIT license copied from LICENSE at build time
 samples/                runnable manifest.conf + script.lua pairs (not auto-enabled)
 webroot/                 added in M3
 ```

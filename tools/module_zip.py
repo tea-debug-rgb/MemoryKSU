@@ -29,6 +29,7 @@ REQUIRED_ENTRIES = (
     "bin/memk-sud",
     "companion/companion.apk",
     "licenses/Lua.txt",
+    "licenses/MemoryKSU.txt",
     "customize.sh",
     "hotinstall.sh",
     "module.prop",
@@ -219,8 +220,8 @@ def javascript_strings(text):
 
 def check_text(name, data):
     # Legal notice is text, never executable module code.
-    if name == "licenses/Lua.txt":
-        return [] if b"\r" not in data and data.endswith(b"\n") else ["Lua license must be LF text"]
+    if name in ("licenses/Lua.txt", "licenses/MemoryKSU.txt"):
+        return [] if b"\r" not in data and data.endswith(b"\n") else [name + " must be LF text"]
     failures = []
     if b"\r" in data:
         failures.append("{0}: contains CR line endings (KernelSU's BusyBox ash needs LF)".format(name))

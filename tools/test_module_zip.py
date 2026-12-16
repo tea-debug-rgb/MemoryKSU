@@ -63,6 +63,7 @@ def module_files(version):
     files["bin/memk-sud"] = stub_daemon()
     files["companion/companion.apk"] = stub_companion()
     files["licenses/Lua.txt"] = b"Lua license\n"
+    files["licenses/MemoryKSU.txt"] = b"MemoryKSU license\n"
     return files
 
 

@@ -134,6 +134,17 @@ comparable output. Dirty Git state changes the build ID; a clean release commit 
 Fixed packaging metadata is **not** a promise of byte-identical complete signed artifacts
 across toolchains, signing algorithms, host paths or environments.
 
+### Publishing a release
+
+Commit the intended sources before building the release ZIP. The WebUI displays the build
+ID embedded in the daemon at build time: committing after a build does not remove its
+`-dirty` suffix. Keep that suffix on development builds; do not strip it or edit the
+installed binary to disguise uncommitted sources. Build from a clean committed checkout
+(or an isolated worktree of that commit) and publish the generated ZIP as a GitHub Release
+asset, never as a tracked source file. Include its SHA-256 digest and the companion signing
+certificate fingerprint in the release notes. Release archives include both the project
+MIT license and Lua's separate notice.
+
 ## Installing on a device
 
 ### Requirements

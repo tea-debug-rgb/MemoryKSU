@@ -131,6 +131,7 @@ cp module.prop customize.sh service.sh post-fs-data.sh uninstall.sh action.sh ho
 cp "$ROOT/build/libs/arm64-v8a/memk-sud" "$STAGE/bin/"
 cp "$ROOT/build/companion/companion.apk" "$STAGE/companion/"
 cp -R "$ROOT/licenses" "$STAGE/licenses"
+cp "$ROOT/LICENSE" "$STAGE/licenses/MemoryKSU.txt"
 cp -R "$ROOT/scripts/samples" "$STAGE/samples"
 if [ -d "$ROOT/webroot" ]; then
   cp -R "$ROOT/webroot" "$STAGE/webroot"
