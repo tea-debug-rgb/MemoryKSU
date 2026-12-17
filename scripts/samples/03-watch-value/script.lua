@@ -1,23 +1,19 @@
--- Read-only: inspect a small readable range without changing the target.
--- See docs/Lua-API.md for controlled-process write examples.
-local package_name = "com.android.systemui"
-local processes = proc.by_package(package_name)
-assert(processes[1], "Target is not running")
-mem.attach(processes[1].pid)
-local chosen
-for _, region in ipairs(mem.regions()) do
-    if region.perms:sub(1,1) == "r" and tonumber(region["end"]) - tonumber(region.start) >= 64 then
-        chosen = region.start
-        break
-    end
+-- Start tools/test_m7_fixture.cpp as adb Shell; see docs/Signature-Syntax.md.
+-- This sample never writes memory. Type c in the fixture terminal to change it.
+local selected
+for _, process in ipairs(proc.by_package("com.android.shell")) do
+    mem.attach(process.pid)
+    local hits, cut = mem.find("4D 37 57 41 54 43 48 21", {prot="rw", backed="anon"})
+    if not cut and #hits == 1 then selected = hits[1]; break end
 end
-assert(chosen, "No readable 64-byte range")
-local pattern = mem.read(chosen, 4)
-local hits, truncated = mem.scan(pattern, chosen, 64)
-assert(not truncated)
-log.i("watch", "Matches in selected 64-byte range: " .. #hits)
-for i = 1, 5 do
-    local bytes = mem.read(chosen, 4)
-    log.i("watch", (bytes:gsub(".", function(c) return string.format("%02x", c:byte()) end)))
-    script.sleep(100)
-end
+assert(selected, "Start the disposable M7 fixture first")
+local marker = assert(math.tointeger(tonumber(selected)))
+assert(marker >= 0 and marker <= math.maxinteger - 8)
+local count = 0
+watch.add(marker + 8, "u32", 100, function(value, previous, id)
+    log.i("watch", tostring(previous) .. " -> " .. tostring(value))
+    count = count + 1
+    if count == 5 then assert(watch.remove(id)) end
+end)
+-- Returning services the watch on this same Lua worker until five observed
+-- changes, Stop, permission revocation, target exit or the runtime deadline.

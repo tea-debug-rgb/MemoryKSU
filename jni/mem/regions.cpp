@@ -102,6 +102,28 @@ bool parseRegions(std::string_view maps, std::vector<Region>& regions, std::stri
     return true;
 }
 
+bool matchesRegion(const Region& region, const RegionFilter& filter) {
+    if ((filter.readable && region.readable != *filter.readable) ||
+        (filter.writable && region.writable != *filter.writable) ||
+        (filter.executable && region.executable != *filter.executable) ||
+        (filter.shared && region.shared != *filter.shared) ||
+        (filter.anonymous && (region.path.empty() || region.path.front() == '[') != *filter.anonymous))
+        return false;
+    const uint64_t size = region.end - region.start;
+    if ((filter.minSize && size < *filter.minSize) || (filter.maxSize && size > *filter.maxSize)) return false;
+    for (char flag : filter.prot) {
+        if ((flag == 'r' && !region.readable) || (flag == 'w' && !region.writable) ||
+            (flag == 'x' && !region.executable) || (flag == 's' && !region.shared) ||
+            (flag == 'p' && region.shared)) return false;
+    }
+    const bool file = region.inode != 0;
+    if ((filter.backed == "file" && !file) || (filter.backed == "anon" && file)) return false;
+    if (!filter.path.empty() && region.path.find(filter.path) == std::string::npos) return false;
+    const auto slash = region.path.find_last_of('/');
+    const std::string_view basename = std::string_view(region.path).substr(slash == std::string::npos ? 0 : slash + 1);
+    return filter.module.empty() || region.path == filter.module || basename == filter.module;
+}
+
 const Region* findRegion(const std::vector<Region>& regions, uint64_t addr) {
     const auto next = std::upper_bound(regions.begin(), regions.end(), addr,
                                        [](uint64_t value, const Region& region) { return value < region.start; });

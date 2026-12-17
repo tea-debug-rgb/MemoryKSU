@@ -147,6 +147,7 @@ bin/memk-sud             arm64-v8a executable, the whole native back-end
 companion/companion.apk  signed source-built APK; installed only by explicit WebUI action
 licenses/Lua.txt        Lua redistribution notice
 licenses/MemoryKSU.txt  project MIT license copied from LICENSE at build time
+docs/                   read-only Markdown references served by MCP docs tools
 samples/                runnable manifest.conf + script.lua pairs (not auto-enabled)
 webroot/                 added in M3
 ```
@@ -162,6 +163,7 @@ logs/daemon.log          daemon log (rotates to daemon.log.1 at 1 MiB)
 scripts/<id>/bundle      atomically installed manifest + source
 scripts/<id>/data/       files writable by that script only
 state/grants.conf        root-owned approvals, atomic replacement, 0600
+state/reviews.json       bounded pending agent submissions; fresh explicit root-only review
 state/activity.log       bounded lifecycle/approval journal, root-only, rotates to .1
 run/control.sock         root-only daemon IPC
 state/writes.log         write-ahead log of every memory write (M1)
@@ -173,6 +175,17 @@ The companion's only application-written private persistence is
 boolean recording the user's overlay lifecycle intent. Android owns the package's other
 lifecycle artifacts. No scripts, Lua grants, target memory, console contents or history
 are stored in the companion package.
+
+## Phase 2 integration entries
+
+The following source files extend the tree above:
+
+- `jni/pattern/memory_api.cpp/.h` — permission-checked scan/export session shared by Lua and MCP.
+- `webroot/assets/reviews.js` — revision-pinned explicit user review dialogs.
+- `frontend/src/com/memoryksu/companion/McpDiscovery.java` — public Wi-Fi NSD registration.
+
+Packaged `docs/` contains the repository's Markdown references for the read-only MCP
+documentation tools. It is not a writable script directory.
 
 ## Conventions
 

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,6 +31,15 @@ bool parseRegions(std::string_view maps, std::vector<Region>& regions, std::stri
 
 // The mapping that contains `addr`, or nullptr when the address is not mapped.
 const Region* findRegion(const std::vector<Region>& regions, uint64_t addr);
+
+// Optional booleans require the exact flag value; path is a substring, module is
+// an exact path or basename. All supplied filters are combined with AND.
+struct RegionFilter {
+    std::optional<bool> readable, writable, executable, shared, anonymous;
+    std::string path, module, prot, backed;
+    std::optional<uint64_t> minSize, maxSize;
+};
+bool matchesRegion(const Region& region, const RegionFilter& filter);
 
 enum class RegionAccess : uint8_t { Read, Write };
 

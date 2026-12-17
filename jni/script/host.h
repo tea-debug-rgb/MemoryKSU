@@ -4,6 +4,8 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <memory>
+#include "watch/watch.h"
 #include <string>
 #include <string_view>
 
@@ -25,7 +27,19 @@ struct ScriptContext {
     pid_t attached = 0;
     uint64_t attachedStart = 0;
     std::chrono::steady_clock::time_point deadline;
+    std::function<bool()> unlimited;
+    // Owned and serviced exclusively by this VM's worker.
+    std::function<void(lua_State*)> pollWatches;
+    bool pollingWatches = false;
+    std::shared_ptr<watch::State> watches;
+    std::string watchError;
 };
+
+// Pure deadline policy: callers supply monotonic time, making boundary behavior
+// testable without running a full 120-second script. The grant remains dynamic.
+inline bool runtimeLimitExceeded(const ScriptContext& ctx, std::chrono::steady_clock::time_point now) {
+    return now >= ctx.deadline && (!ctx.unlimited || !ctx.unlimited());
+}
 
 // Called from both the Lua instruction hook and bounded native operations.
 void checkCancellation(lua_State* state);

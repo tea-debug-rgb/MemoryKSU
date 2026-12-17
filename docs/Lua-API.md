@@ -10,6 +10,10 @@ are already implemented; there is no shell, injection, debugger attach or native
 |---|---|
 | [Process discovery](#process-discovery) | `proc.list`, `proc.by_package`, `proc.modules` |
 | [Memory](#memory) | `mem.attach`, `mem.regions`, `mem.read`, `mem.write`, `mem.scan` |
+| [Patterns and exports](#patterns-and-exports) | `mem.find`, `mem.export_offset`, `mem.export_signature` |
+| [Typed memory](#typed-memory) | `mem.read_u8/u16/u32/u64/f32/f64/str`, corresponding `mem.write_*` |
+| [Pointer chains](#pointer-chains) | `mem.deref` |
+| [Polling watches](#polling-watches) | `watch.add`, `watch.remove` |
 | [Logging and console](#logging-and-console) | `print`, `log.i`, `log.w`, `log.e` |
 | [Overlay](#overlay) | `ui.toast`, `ui.notify` |
 | [Sandboxed files](#sandboxed-files) | `io.readfile`, `io.writefile` |
@@ -80,8 +84,9 @@ administration bridge. The companion is **not required** for this first script.
 
 Every source replacement resets **all** approvals and leaves the script disabled;
 stop a running script before replacing it. Re-review its contents and grants, then
-enable and run again. A top-level return or the end of `script.lua` ends one run;
-there is no callback entry point or automatic rerun. See [Permissions](Permissions.md)
+enable and run again. A top-level return or the end of `script.lua` ends ordinary execution;
+active watches keep the same run alive to service callbacks on its owning worker.
+Removing the last watch finishes that run. There is no automatic rerun. See [Permissions](Permissions.md)
 for the complete grant and administration model.
 
 ### Manifest essentials
@@ -100,8 +105,12 @@ capability = logs
 
 Leading/trailing ASCII spaces are trimmed. `target`
 declares a package but grants nothing. `read` and `write` request **independent** bits
-for that target; write does not imply read. `capability` accepts only `logs`, `overlay`
-or `sandbox-io`. To request multiple capabilities, repeat the key with distinct values.
+for that target; write does not imply read. `capability` accepts `logs`, `overlay`, `sandbox-io`, `time-unlimited` and `mcp-run`.
+To request multiple capabilities, repeat the key with distinct values.
+`runtime_seconds` is an optional integer 1..3600, default 30. Only a requested and
+currently user-approved `time-unlimited` capability removes that deadline; requesting
+it alone does not. Revocation restores the original deadline, not a fresh budget.
+`mcp-run` separately allows an agent to start the script; Lua cannot approve either.
 Zero targets is valid. Target/request order is irrelevant.
 
 The manifest is at most 64 KiB, printable ASCII and LF only (no tabs, CR or BOM).
@@ -125,8 +134,11 @@ an additional copy.
   `require`, `xpcall`, `setmetatable`, `getmetatable`, `collectgarbage`, `warn`,
   `string.dump`. There is no `io.open`, `io.popen`, network or shell interface.
   Automatic garbage collection still operates. `print` and `pcall` are overridden.
-- Each run has a **64 MiB Lua-allocator heap limit** and a **30-second wall-clock
-  budget**, including sleeps. This is not a 64 MiB limit on all native daemon memory.
+- Each run has a **64 MiB Lua-allocator heap limit** and its manifest's
+  **`runtime_seconds` wall-clock budget** (default 30 seconds), including sleeps
+  and watch callbacks. A live user-granted `time-unlimited` capability removes the
+  cap, never Stop or permission checks. Revoking it reuses the original deadline.
+  This is not a 64 MiB limit on all native daemon memory.
   At most four scripts run concurrently, at most one run per installed script,
   and at most 32 scripts are installed. Run failures are asynchronous: accepting
   **Run** does not mean the script completed successfully.
@@ -300,7 +312,7 @@ start time. Invalid/unidentifiable/root/unapproved targets raise `permission den
 assert(mem.attach(fixture_pid))
 ```
 
-### `mem.regions() -> Region[]`
+### `mem.regions(filters: table?) -> Region[]`
 
 **Gate:** attached target **read**. Each record is
 `{start=hexString, ["end"]=hexString, perms=string, path=string}`. The range is
@@ -379,6 +391,211 @@ there is **no upfront validation of all later chunks**. An unreadable visited ch
 raises `mem.scan failed: ...`, not a skipped page or partial-match return. Early
 truncation says nothing about unreadable pages later in the unvisited range.
 Adjacent reads are not an atomic snapshot of changing memory.
+
+### Region filters
+
+`mem.regions(filters)` and `mem.find(pattern, opts)` share these optional fields;
+all supplied conditions are combined with AND:
+
+| Field | Meaning |
+|---|---|
+| `prot` | String of required flags: `r`, `w`, `x`, `s` (shared), `p` (private); e.g. `"rw"` does not forbid executable |
+| `module` | Exact maps pathname or basename, e.g. `"libowned.so"` |
+| `min_size`, `max_size` | Inclusive unsigned mapping-size bounds (Address integer/string form) |
+| `backed` | `"file"` for nonzero maps inode, `"anon"` for zero inode |
+| `readable`, `writable`, `executable`, `shared` | Optional booleans requiring the exact flag value |
+| `anonymous` | Optional boolean: empty/bracket pseudo-path versus a named path |
+| `path` | Literal pathname substring |
+
+`backed="anon"` uses the kernel's inode field; it includes BSS and other inode-free
+pseudo mappings, not just heap. `anonymous` is a pathname classification instead.
+An empty table selects every mapping. Invalid flags, backing modes and reversed size
+bounds raise errors. Region enumeration does not read the mapped bytes.
+
+```lua
+local writable = mem.regions({prot="rw", backed="anon", min_size=64})
+```
+
+## Patterns and exports
+
+### `mem.find(pattern: string, opts: table?) -> Address[], boolean`
+
+**Gate:** attached target **read**. Accepts strict hexadecimal numeric literals
+or byte/wildcard signatures, not the binary input of `mem.scan`.
+Options include the region filters above, `start`, `["end"]`, `max_bytes`
+(default 16 MiB, max 256 MiB), `max_results` (default 1,024, max 65,536),
+and `access="vm"|"mem"`. Bounds/limits and matching behavior are defined in
+[Signature syntax](Signature-Syntax.md#find). The second result reports truncation.
+Only readable selected mappings are visited; a failed visited read aborts.
+
+```lua
+local hits, truncated = mem.find("DE AD BE ? ? ? ? E0 00 00", {prot="rw", backed="anon"})
+```
+
+### `mem.export_offset(addr: Address, module: string) -> string`
+
+**Gate:** attached target **read**. Returns lower-case hex displacement from the
+selected arm64 ELF module's lowest loaded `PT_LOAD` page. Resolves exact path or
+unambiguous basename, reads bounded mapped ELF headers, and fails instead of guessing
+when the module/header/load instance is ambiguous or unavailable.
+See [module base semantics](Signature-Syntax.md#export-offset).
+
+```lua
+local offset = mem.export_offset(address_in_owned_module, "libowned.so")
+```
+
+### `mem.export_signature(addr: Address, length: integer, mask: table|string?) -> string`
+
+**Gate:** attached target **read**. Length 1..4,096. Returns uppercase bytes and
+`??` tokens. No mask keeps all bytes; a boolean array (true=keep, false=mask), an
+`x`/`?` string per byte, or `"auto"` selects masking. Auto mode heuristically masks
+aligned mapped pointers and AArch64 immediate instructions; it is not guaranteed stable.
+See [mask semantics and cautions](Signature-Syntax.md#export-signature).
+
+```lua
+local signature = mem.export_signature(base, 4, {true, false, false, true})
+```
+
+## Typed memory
+
+All typed transfers are **little-endian** on the supported arm64 target, allow
+unaligned addresses, and use the same maps, live permission, identity and cancellation
+checks as byte access. Writes always use pinned proc-mem and the same WAL path.
+There is no unchecked typed-write API. Typed functions enforce their exact argument
+counts; no optional access-mode argument is accepted.
+
+Unsigned u8/u16/u32 reads return Lua integers. **u64 always returns an exact
+lower-case hex string**, including small values. Its writer accepts the Address
+unsigned integer/decimal/hex-string form; negative integers, floats, overflow and
+inexact number conversions are rejected. Keep large u64 values as strings.
+Other unsigned writers require Lua's integer subtype and the corresponding range.
+Float writers accept actual Lua numbers only, reject nonfinite/overflowing values,
+and f32 rounds to native float precision. Float reads preserve target IEEE values
+including NaN/infinity; Lua NaN compares unequal even to itself.
+
+### `mem.read_u8(addr: Address) -> integer`
+
+**Gate:** **read**. Example: `local value = mem.read_u8(base)` (0..255).
+
+### `mem.read_u16(addr: Address) -> integer`
+
+**Gate:** **read**. Example: `local value = mem.read_u16(base)` (0..65,535).
+
+### `mem.read_u32(addr: Address) -> integer`
+
+**Gate:** **read**. Example: `local value = mem.read_u32(base)` (0..4,294,967,295).
+
+### `mem.read_u64(addr: Address) -> string`
+
+**Gate:** **read**. Example: `local exact = mem.read_u64(base)`; never a rounded float.
+
+### `mem.read_f32(addr: Address) -> number`
+
+**Gate:** **read**. Example: `local value = mem.read_f32(base)`.
+
+### `mem.read_f64(addr: Address) -> number`
+
+**Gate:** **read**. Example: `local value = mem.read_f64(base)`.
+
+### `mem.read_str(addr: Address, max: integer) -> string`
+
+**Gate:** **read**. Reads exactly `max` bytes (1..1,048,576), returns the prefix
+before the first NUL, or the whole buffer if no NUL. The **whole bounded range**
+must be readable, even when a terminator occurs early. No Unicode conversion.
+Example: `local text = mem.read_str(base, 32)`.
+
+### `mem.write_u8(addr: Address, value: integer) -> true`
+
+**Gate:** **write**. Range 0..255. Fixture-only example: `mem.write_u8(base, 42)`.
+
+### `mem.write_u16(addr: Address, value: integer) -> true`
+
+**Gate:** **write**. Range 0..65,535. Fixture-only example: `mem.write_u16(base, 42)`.
+
+### `mem.write_u32(addr: Address, value: integer) -> true`
+
+**Gate:** **write**. Range 0..4,294,967,295. Fixture-only example: `mem.write_u32(base, 42)`.
+
+### `mem.write_u64(addr: Address, value: Address) -> true`
+
+**Gate:** **write**. Range 0..2^64−1. Fixture-only example:
+`mem.write_u64(base, "0xffffffffffffffff")`.
+
+### `mem.write_f32(addr: Address, value: number) -> true`
+
+**Gate:** **write**. Finite representable float. Fixture-only example:
+`mem.write_f32(base, 1.25)`.
+
+### `mem.write_f64(addr: Address, value: number) -> true`
+
+**Gate:** **write**. Finite double. Fixture-only example: `mem.write_f64(base, 1.25)`.
+
+### `mem.write_str(addr: Address, value: string) -> true`
+
+**Gate:** **write**. Writes a NUL-free byte string **plus one NUL terminator**;
+0..1,048,575 input bytes, including empty input. Embedded NUL is rejected.
+For binary data use unchanged `mem.write` instead. Fixture-only example:
+`mem.write_str(base, "hello")` writes six bytes, not five.
+
+## Pointer chains
+
+### `mem.deref(base: Address, offsets: integer[]) -> Address`
+
+**Gate:** attached target **read**. Resolves 1..32 hops of **64-bit little-endian**
+pointers. For each offset, read the pointer at the current address, reject null,
+add the signed offset with checked unsigned arithmetic, and validate readability
+of the resulting address. The final address is returned as hex text. Each hop
+gets new maps/grant/identity checks; this is not an atomic object-graph snapshot.
+No native pointer is ever dereferenced inside the daemon itself.
+
+```lua
+local field = mem.deref(pointer_slot, {0x8, 0x10})
+local value = mem.read_u32(field)
+```
+
+`offsets` are integer-subtype values, not numeric strings or floats. An invalid
+storage slot, overflowing subtraction/addition, inaccessible final result or
+target change raises an error; it never falls back to a guessed address.
+
+## Polling watches
+
+### `watch.add(addr: Address, type: string, interval_ms: integer, callback: function) -> integer`
+
+**Gate:** attached target **read**, checked at registration and **each poll**.
+Types: `u8`, `u16`, `u32`, `u64`, `f32`, `f64`. Interval 10..60,000 ms; at most
+64 watches per run. Registration reads the initial value but does not call back.
+Each observed raw-byte change calls `callback(new_value, old_value, id)` once.
+u64 callback values use the same exact strings as typed reads.
+
+```lua
+local id = watch.add(counter_address, "u32", 100, function(value, previous, id)
+    log.i("watch", tostring(previous) .. " -> " .. tostring(value)) -- separately needs logs
+    if value == 10 then watch.remove(id) end
+end)
+```
+
+Callbacks run **only on the owning Lua OS worker**, on a private execution stack
+sharing the same VM/registry/heap, at cancellation checkpoints and during sleep.
+The independent stack keeps instruction-hook cancellation active even when dispatch
+originates inside a Lua hook. No background thread enters Lua and no ptrace is used. They may use
+the normal permissioned APIs, add/remove watches or stop the script. Nested watch
+dispatch is suppressed. A callback error aborts the run. Returning from the main
+chunk keeps active watches alive until removed, stopped, expired or failed.
+Each watch is pinned to the PID/start time selected when added: reattaching a
+different target fails the watch rather than silently watching a replacement.
+
+Polling observes samples, not every target write: multiple changes between polls
+can coalesce, and a value that changes and changes back can be missed. Scheduling
+and long native calls can delay callbacks. Equal raw bits do not retrigger, even
+for NaNs; different NaN payloads or signed-zero bit patterns count as changes.
+Target exit, permission revocation and runtime cancellation fail closed.
+Stop/error/VM destruction drops all watches; they do not survive into another run.
+
+### `watch.remove(id: integer) -> boolean`
+
+**Gate:** lifecycle only; removal needs no memory grant. Returns true if removed,
+false for an unknown positive ID; invalid/nonpositive IDs error. Safe from inside a
+callback, including self-removal. Example: `local removed = watch.remove(id)`.
 
 ## Logging and console
 
@@ -604,7 +821,8 @@ script.stop() -- nothing after this call executes
 Cancellable sleep of **0..10,000 ms**; zero still checks stop/deadline. Checks roughly
 every 10 ms, so it is not a precision timer and can wake late. Out-of-range values
 raise `sleep must be 0..10000 milliseconds`; non-convertible arguments raise a Lua
-type error. Sleep time counts toward the 30-second budget.
+type error. Sleep time counts toward the manifest's runtime budget. Due watch
+callbacks are serviced on this same worker during sleep.
 
 ```lua
 script.sleep(100)
@@ -678,7 +896,7 @@ chmod 600 /data/adb/memoryksu/scripts/fixture-inspector/data/fixture.txt
 ```
 
 These are administrator actions, not Lua APIs. The grants and file must be prepared
-before **Run**, because a run lasts at most 30 seconds. Refresh `fixture.txt` each
+before **Run**; this example uses the default 30-second budget. Refresh `fixture.txt` each
 time the helper is restarted. Do not change global SELinux policy, restart Android
 services or bypass a reported access denial.
 
@@ -772,8 +990,11 @@ is required for setup or cleanup.
 
 Module `samples/` and repository `scripts/samples/` contain matching `manifest.conf`
 and `script.lua` pairs. `01-hello` demonstrates logs, `02-regions` read-only maps,
-`03-watch-value` bounded read/scan/watch, `04-overlay` companion output, and
-`05-sandbox-io` a binary sandbox round-trip. Install samples disabled through the
+`03-watch-value` controlled-fixture polling, `04-pattern-scan` signature round-trip,
+`05-pointer-chain` fixture-only typed reads/writes, `04-overlay` companion output,
+and `05-sandbox-io` a binary sandbox round-trip. The M7 fixture setup is in
+[Signature syntax](Signature-Syntax.md#runnable-controlled-fixture-samples).
+Install samples disabled through the
 WebUI, inspect their actual requests, then grant only what you intend to run.
 No bundled sample needs write access to SystemUI.
 

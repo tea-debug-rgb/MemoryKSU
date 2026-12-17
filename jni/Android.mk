@@ -36,6 +36,8 @@ LOCAL_SRC_FILES := \
     mem/selftest.cpp \
     mem/vmem.cpp \
     mem/wal.cpp \
+    pattern/memory_api.cpp \
+    pattern/elf_offset.cpp \
     perms/engine.cpp \
     perms/store.cpp \
     script/activity.cpp \
@@ -72,5 +74,13 @@ LOCAL_SRC_FILES := \
     lua54/lutf8lib.c \
     lua54/lvm.c \
     lua54/lzio.c
+
+# M8 transport and tool dispatch are compiled into the same permissioned daemon.
+LOCAL_SRC_FILES += \
+    mcp/auth.cpp \
+    mcp/http.cpp \
+    mcp/json.cpp \
+    mcp/jsonrpc.cpp \
+    mcp/tools.cpp
 
 include $(BUILD_EXECUTABLE)

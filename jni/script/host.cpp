@@ -1,6 +1,7 @@
 #include "host.h"
 
 #include <cstdlib>
+#include <thread>
 
 #include "bridge/bridge.h"
 
@@ -21,13 +22,25 @@ int safePcall(lua_State* state) {
     return lua_gettop(state);
 }
 void hook(lua_State* state, lua_Debug*) { checkCancellation(state); }
+int drainWatches(lua_State* state) {
+    auto* ctx = bridge::context(state);
+    while (ctx->watches && ctx->watches->count) {
+        checkCancellation(state);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return 0;
+}
 }  // namespace
 
 void checkCancellation(lua_State* state) {
     const auto* ctx = bridge::context(state);
     if (ctx == nullptr) return;
-    if (ctx->stopRequested->load()) luaL_error(state, "script stopped");
-    if (std::chrono::steady_clock::now() >= ctx->deadline) luaL_error(state, "script runtime limit exceeded (30 seconds)");
+    if (ctx->stopRequested && ctx->stopRequested->load()) luaL_error(state, "script stopped");
+    if (runtimeLimitExceeded(*ctx, std::chrono::steady_clock::now()))
+        luaL_error(state, "script runtime limit exceeded");
+    if (!ctx->watchError.empty()) luaL_error(state, "%s", ctx->watchError.c_str());
+    if (ctx->watches && ctx->watches->count && ctx->pollWatches && !ctx->pollingWatches)
+        ctx->pollWatches(state);
 }
 Host::~Host() { if (state_ != nullptr) lua_close(state_); }
 
@@ -96,6 +109,10 @@ bool Host::validate(const std::string& source, std::string& error) {
 bool Host::run(const std::string& name, const std::string& source, std::string& error) {
     int status = luaL_loadbufferx(state_, source.data(), source.size(), name.c_str(), "t");
     if (status == LUA_OK) status = lua_pcall(state_, 0, 0, 0);
+    if (status == LUA_OK) {
+        lua_pushcfunction(state_, drainWatches);
+        status = lua_pcall(state_, 0, 0, 0);
+    }
     if (status != LUA_OK) {
         const char* message = lua_tostring(state_, -1);
         error = message != nullptr ? message : "non-string Lua error";
