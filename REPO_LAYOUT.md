@@ -58,6 +58,11 @@ MemoryKSU/
 │   │   ├── lua_include.h       # Lua C++ linkage and header wrapper
 │   │   ├── manifest.cpp/.h      # script manifest parse & validation
 │   │   └── scheduler.cpp/.h     # script run/stop, error surfacing to console
+│   ├── pattern/                # Shared permission-checked M7 memory operations
+│   │   ├── memory_api.cpp/.h   # strict grammar, filtered scan, typed IO, chains and export
+│   │   └── elf_offset.cpp/.h   # validated PT_LOAD/load-bias module-relative resolution
+│   ├── watch/                  # Polling watches (M7.5) — no target pause
+│   │   └── watch.h             # Lua-owned polling watch state
 │   ├── bridge/                 # Lua C bindings (M2) — every call: args check → perm check → act
 │   │   ├── bridge.cpp/.h        # binding registry, pinned private ScriptContext
 │   │   ├── bridge_mem.cpp/.h    # mem.*, proc.*
@@ -123,6 +128,15 @@ MemoryKSU/
     ├── test_m5.py              # read-only checkpoints around a user-initiated zygote restart
     ├── test_webui.mjs          # root bridge quoting, upload boundaries and failure checks
     └── webui_test_server.mjs   # host-only browser → actual device transport; never shipped
+    ├── test_m7.py              # collision-checked M7 device regression tests
+    ├── test_m7_fixture.cpp     # controlled non-root memory/chain/watch target
+    ├── test_m7_runtime.cpp     # exact monotonic runtime boundary checks
+    ├── test_m7_export.cpp      # ELF segment overlap, unrelated mappings and load instances
+    ├── test_m8.py              # collision-checked reviewed MCP lifecycle/permission edges
+    ├── test_m8_manifest.cpp    # runtime manifest and fail-closed capability edge checks
+    ├── test_m8_admission.cpp   # real scheduler canceled-generation admission regression
+    ├── test_mcp_transport.cpp  # revoked-generation dispatch and bounded durable JSON checks
+    └── mcp_probe               # bounded MCP HTTP/current and legacy protocol checks
 ```
 
 ## Data flow at runtime

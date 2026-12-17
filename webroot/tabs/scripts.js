@@ -1,7 +1,7 @@
 import {command, el, button, notify, showError, refreshScripts, getScripts} from '../assets/ui.js';
 import {importScript, moduleDirectory} from '../assets/api.js';
 
-const capabilities = [[1, 'logs', 'Console output'], [2, 'overlay', 'Companion overlay output'], [4, 'sandbox-io', 'Own sandbox files']];
+import {capabilities} from '../assets/reviews.js';
 let dialogSequence = 0;
 function dialog(title, ...content) {
   const id = 'dialog-title-' + (++dialogSequence);
@@ -50,6 +50,7 @@ export async function permissions(name) {
   modal = dialog('Permissions · ' + name,
     el('p', {className: 'muted'}, script.description || 'Review each requested permission. Nothing is granted automatically.'),
     el('p', {className: 'small warning'}, 'Writes change a running app’s RAM. Approve only scripts and targets you trust.'),
+    el('p', {}, 'Runtime budget: ' + script.runtimeSeconds + ' seconds. Only an explicitly granted time-unlimited capability removes this cap.'),
     packageFields, capFields, el('p', {className: 'muted small'}, 'Saving does not enable or start the script. Updated code requires fresh approval.'),
     el('div', {className: 'row dialog-actions'}, button('Cancel', () => modal.close()), save));
 }
@@ -137,7 +138,9 @@ export function mount(container) {
       const caps = capabilities.filter(([bit]) => script.capabilitiesRequested & bit).map(([bit, name]) =>
         el('span', {className: 'badge ' + ((script.capabilitiesGranted & bit) ? 'success' : 'muted')}, name + ((script.capabilitiesGranted & bit) ? ' approved' : ' denied')));
       return el('article', {className: 'card script-card', 'data-script': script.name},
-        el('div', {className: 'row spread'}, el('h3', {className: 'mono'}, script.name), el('span', {className: script.running ? 'badge success' : 'badge'}, script.running ? 'Running' : 'Idle')),
+        el('div', {className: 'row spread'}, el('h3', {className: 'mono'}, script.name),
+          script.unlimited === true ? el('span', {className: 'badge unlimited'}, '∞ Unlimited · granted') : el('span', {className: 'badge'}, script.runtimeSeconds + 's budget'),
+          el('span', {className: script.running ? 'badge success' : 'badge'}, script.running ? 'Running' : 'Idle')),
         el('p', {className: 'muted'}, script.description || 'No description'),
         script.version ? el('p', {className: 'small muted'}, 'Version ' + script.version) : null,
         el('div', {className: 'stack tight'}, ...badges), el('div', {className: 'row badges'}, ...caps),

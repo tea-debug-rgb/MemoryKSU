@@ -73,7 +73,8 @@ capability = logs
 | `target` | One package per line; at most 16 distinct packages. May be omitted entirely. Declaring a target alone requests no read/write bit. |
 | `read` | One declared package per line; requests only its read bit. |
 | `write` | One declared package per line; requests only its write bit. Omit for read-only scripts. |
-| `capability` | Exactly one of `logs`, `overlay`, `sandbox-io` per line. Repeat the key for different capabilities. |
+| `capability` | Exactly one of `logs`, `overlay`, `sandbox-io`, `time-unlimited`, `mcp-run` per line. Repeat for different capabilities. |
+| `runtime_seconds` | Optional once: unsigned decimal integer **1–3600**, default **30**. The original run deadline remains in effect unless `time-unlimited` is currently granted. |
 
 Rules enforced by the parser:
 
@@ -105,6 +106,8 @@ manifest, another script's files or the permission database through the scriptin
 | Console | `capability = logs` | **Console output** | `log.i/w/e` and the restricted `print`. |
 | Overlay | `capability = overlay` | **Companion overlay output** | Script messages/notifications through a live companion session. |
 | Files | `capability = sandbox-io` | **Own sandbox files** | Bounded files in this script's own `data/` directory, not arbitrary device files. |
+| Unlimited runtime | `capability = time-unlimited` | **Unlimited runtime** | Remove the declared runtime cap while this live grant remains approved. Revocation restores the original deadline, not a new budget. |
+| Agent runs | `capability = mcp-run` | **Agent-triggered runs** | Permit MCP to start this reviewed script only while the user has separately enabled it. Never implies memory, unlimited runtime, or approval of updates. |
 
 Read and write are independent **in both the manifest and the approval store**. Read
 never permits write, and write never permits read. A known PID can be attached with either
@@ -152,7 +155,7 @@ See Android's [overlay Settings](https://developer.android.com/reference/android
 and [notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission).
 
 The floating **MK** button/menu displays actual grants, manages enable/run/stop/disable,
-and shows a selected script's live console. It cannot approve Lua permissions or edit
+and shows a selected script's live console. It can display and explicitly approve or reject pending MCP reviews, but cannot edit
 source, and the companion never accesses target memory. The daemon's overlay session has
 a renewable 15-second lease; messages are bounded, not durable delivery. Removing the
 overlay grant, disabling or replacing code purges that script's queued messages.
@@ -203,6 +206,49 @@ A mutation may already have applied if subsequent activity-journal persistence f
 Only root clients pass the daemon's peer-credential check; socket mode `0600` and a
 root-owned `0700` sandbox add filesystem protection. These Lua restrictions are not a
 security boundary against other root administrators, who can already change device RAM.
+
+## MCP review and runtime controls
+
+MCP is unprivileged. New or changed submissions are stored as **pending**, not installed
+or executed. The root-only overlay/WebUI review shows the complete manifest/source,
+all requested package bits and capabilities, the runtime budget and a bounded update
+diff. A SHA-256 digest identifies exact bundle content; each changed pending request
+also has a fresh revision. Old approval/rejection dialogs are rejected.
+
+A pending update revokes and stops the installed script and blocks runs and ordinary
+approval/grant/enable commands. Rejection discards the submission; it does not restore
+revoked approvals. Root changes to the installed script make an earlier review stale.
+Identical already-installed MCP content is a no-op; identical pending content reuses
+that pending review unless its installed base changed.
+
+Review approval installs a script **disabled**, granting only the selected requested
+subset. The user must separately enable it. MCP never auto-enables a disabled script,
+even if `mcp-run` was approved. MCP Stop needs no grant and is recorded in History.
+An Unlimited badge represents a request **and** actual grant, never a request alone.
+
+Direct memory tools use reserved identity **`mcp-agent`**, the same live C++ Engine,
+verified package/PID identity and pinned, write-ahead-logged writes as Lua. A new
+package or additional requested bit creates a memory review and **fails the operation**.
+Approval never replays that failed request. Read and write remain independent; review
+selection is a subset of the displayed per-package bits.
+
+Root administration:
+
+- `script reviews` lists complete pending requests.
+- `script review-approve <id> <revision> <capabilityBits> [package=bits ...]`
+  approves exactly that revision; package bits are `1` read, `2` write, `3` both.
+  Capability bits are logs `1`, overlay `2`, sandbox-io `4`, time-unlimited `8`, mcp-run `16`.
+- `script review-reject <id> <revision>` discards that exact pending request.
+- `script show mcp-agent` displays memory grants. `revoke mcp-agent <package> read|write`,
+  `disable mcp-agent`, and `reset mcp-agent` revoke access. New access always needs a
+  memory review; the reserved identity cannot be installed as a script.
+
+Pending reviews persist in root-owned sandbox `state/reviews.json`, atomically replaced
+and synchronized. Unsafe or malformed persisted review state fails startup closed.
+Review display/persistence is bounded to 1800 KiB of serialized JSON in aggregate;
+oversized submissions fail rather than hiding or clipping source or permission requests.
+Diffs may truncate with an explicit notice; complete new manifest/source remains visible.
+See [MCP](MCP.md) for pairing, tools and transport limits.
 
 ## Persistence, target identity and failures
 

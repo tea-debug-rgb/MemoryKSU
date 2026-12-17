@@ -224,7 +224,7 @@ bool serialize(const std::map<std::string, ScriptGrants>& entries, std::string& 
             text += name;
             text += ' ';
             bool first = true;
-            for (const unsigned bit : {1u, 2u, 4u}) {
+            for (const unsigned bit : {1u, 2u, 4u, 8u, 16u}) {
                 if ((grants.capabilities & bit) == 0) continue;
                 if (!first) text += ',';
                 text += script::capabilityName(bit);

@@ -133,6 +133,7 @@ cp "$ROOT/build/companion/companion.apk" "$STAGE/companion/"
 cp -R "$ROOT/licenses" "$STAGE/licenses"
 cp "$ROOT/LICENSE" "$STAGE/licenses/MemoryKSU.txt"
 cp -R "$ROOT/scripts/samples" "$STAGE/samples"
+cp -R "$ROOT/docs" "$STAGE/docs"
 if [ -d "$ROOT/webroot" ]; then
   cp -R "$ROOT/webroot" "$STAGE/webroot"
 fi

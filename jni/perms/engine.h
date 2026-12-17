@@ -9,7 +9,7 @@
 
 namespace memk::perms {
 
-enum class Capability : unsigned char { Read, Write, Logs, Overlay, SandboxIo };
+enum class Capability : unsigned char { Read, Write, Logs, Overlay, SandboxIo, TimeUnlimited, McpRun };
 enum class Decision : unsigned char { Allowed, NoGrant, NotTarget };
 
 class Engine {

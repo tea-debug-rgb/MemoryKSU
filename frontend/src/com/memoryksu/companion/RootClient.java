@@ -31,6 +31,28 @@ final class RootClient {
         return (JSONArray) data;
     }
 
+    JSONArray reviews() throws Exception {
+        Object data = call(5000, "reviews");
+        if (!(data instanceof JSONArray)) throw new IOException("Invalid daemon review list");
+        return (JSONArray) data;
+    }
+
+    JSONObject mcpStatus() throws Exception { return object(call(5000, "mcp-status")); }
+
+    void review(String id, String revision, int capabilities, String[] packages, boolean approve) throws Exception {
+        if (!approve) {
+            call(5000, "review-reject", id, revision);
+            return;
+        }
+        String[] args = new String[4 + packages.length];
+        args[0] = "review-approve";
+        args[1] = id;
+        args[2] = revision;
+        args[3] = Integer.toString(capabilities);
+        System.arraycopy(packages, 0, args, 4, packages.length);
+        call(5000, args);
+    }
+
     JSONObject console(String name, long cursor, String runId) throws Exception {
         return object(call(5000, "console", requireName(name), Long.toString(cursor), runId));
     }
@@ -124,7 +146,8 @@ final class RootClient {
             JSONObject reply;
             try { reply = new JSONObject(output); }
             catch (Exception failure) {
-                throw new IOException(output.isEmpty() ? "No response from memk-sud" : output, failure);
+                // Do not surface raw output: status responses may contain a private pairing token.
+                throw new IOException("Invalid or missing response from memk-sud", failure);
             }
             if (!reply.getBoolean("ok"))
                 throw new RequestException(reply.optString("error", "memk-sud refused the request"));

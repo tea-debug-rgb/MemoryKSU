@@ -112,7 +112,7 @@ public final class MainActivity extends Activity {
         TextView boundary = text("MemoryKSU · SAFETY BOUNDARY", 13, accent);
         boundary.setPadding(0, dp(24), 0, dp(8));
         page.addView(boundary, matchWrap());
-        TextView detail = text("The app only sends shell-quoted script-management commands to the module. Target discovery, RAM reads and writes, Lua execution and permission checks remain in memk-sud. It cannot approve script permissions.", 14, muted);
+        TextView detail = text("The app only sends shell-quoted management commands to the module. Target discovery, RAM reads and writes, Lua execution and permission checks remain in memk-sud. Pending agent submissions appear in the floating review panel; explicitly approve a subset or reject. Approval never enables or runs a script. WebUI Settings controls opt-in MCP pairing, with a manual URL and token even when this app is stopped.", 14, muted);
         page.addView(detail, matchWrap());
         TextView root = text("When you start the overlay, KernelSU will ask whether to grant this app root. If denied, the floating controls remain unavailable.", 13, muted);
         root.setPadding(0, dp(14), 0, 0);

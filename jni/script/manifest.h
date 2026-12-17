@@ -7,7 +7,8 @@
 //   target = com.example.app      repeatable, 0..16 distinct packages
 //   read = com.example.app        read request for a declared target
 //   write = com.example.app       write request for a declared target
-//   capability = logs             logs | overlay | sandbox-io, one per line
+//   capability = logs             logs | overlay | sandbox-io | time-unlimited | mcp-run
+//   runtime_seconds = 30          optional integer 1..3600
 //
 // Unknown keys, duplicate declarations, empty values and malformed requests are errors.
 #pragma once
@@ -19,8 +20,8 @@
 
 namespace memk::script {
 
-enum class Capability : unsigned { Logs = 1u << 0, Overlay = 1u << 1, SandboxIo = 1u << 2 };
-constexpr unsigned kAllCapabilities = 7;
+enum class Capability : unsigned { Logs = 1u, Overlay = 2u, SandboxIo = 4u, TimeUnlimited = 8u, McpRun = 16u };
+constexpr unsigned kAllCapabilities = 31;
 
 bool capabilityFromName(std::string_view name, unsigned& bit);
 const char* capabilityName(unsigned bit);
@@ -32,6 +33,7 @@ struct Manifest {
     std::vector<std::string> targets;
     std::map<std::string, unsigned> requested;
     unsigned capabilities = 0;
+    unsigned runtimeSeconds = 30;
 };
 
 // Failures leave manifest empty, never partially populated.

@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Read-only, real-LAN MCP transport probe (Python standard library only).
+
+Enable MCP explicitly on the device, copy its numeric /mcp URL, then run:
+    python tools/mcp_probe --url http://192.168.1.20:8765/mcp
+The token is prompted without echo, or read from MEMK_MCP_TOKEN. It is never
+printed or placed in URLs. No device shell, grants, script or memory writes.
+Sources: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http
+         https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
+"""
+import argparse
+import base64
+import getpass
+import http.client
+import ipaddress
+import json
+import os
+import socket
+import sys
+import time
+import urllib.parse
+
+MODERN = "2026-07-28"
+LEGACY = "2025-11-25"
+VERSION = "io.modelcontextprotocol/protocolVersion"
+CAPS = "io.modelcontextprotocol/clientCapabilities"
+INFO = "io.modelcontextprotocol/clientInfo"
+CLIENT = {"name": "MemoryKSU-mcp-probe", "version": "1"}
+
+
+def require(condition, label):
+    if not condition:
+        raise AssertionError(label)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--url", required=True, help="Exact numeric WLAN URL shown in Settings")
+    parser.add_argument("--token-env", default="MEMK_MCP_TOKEN", help="Environment variable holding the token")
+    parser.add_argument("--timeout", type=float, default=8, help="Per-request deadline in seconds (1..15)")
+    parser.add_argument("--slow-clients", action="store_true", help="Also exercise bounded slow-header/body clients (about 9 seconds)")
+    args = parser.parse_args()
+    require(1 <= args.timeout <= 15, "timeout must be in 1..15")
+    url = urllib.parse.urlsplit(args.url)
+    require(url.scheme == "http" and url.path == "/mcp" and not url.query and not url.fragment
+            and not url.username and not url.password, "use the exact http://IPv4:port/mcp Settings URL")
+    address = ipaddress.IPv4Address(url.hostname or "")
+    require(any(address in ipaddress.IPv4Network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")),
+            "URL must use a private WLAN IPv4 address")
+    require(url.port is not None and 1 <= url.port <= 65535, "explicit endpoint port required")
+    authority = str(address) + ":" + str(url.port)
+    require(url.netloc == authority, "use canonical numeric host and port")
+    origin = "http://" + authority
+    token = os.environ.get(args.token_env) or getpass.getpass("Pairing token: ")
+    require(len(token) == 64 and all(c in "0123456789abcdef" for c in token), "expected the current 64-character pairing token")
+    checks = []
+
+    def passed(label):
+        checks.append(label)
+        print("PASS", label, flush=True)
+
+    def request(method="POST", body=None, headers=None, authenticated=True):
+        encoded = body if isinstance(body, bytes) else json.dumps(body, separators=(",", ":"), ensure_ascii=True).encode("ascii") if body is not None else b""
+        h = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        if authenticated:
+            h["Authorization"] = "Bearer " + token
+        if headers:
+            for key, value in headers.items():
+                if value is None:
+                    h.pop(key, None)
+                else:
+                    h[key] = value
+        connection = http.client.HTTPConnection(str(address), url.port, timeout=args.timeout)
+        try:
+            connection.request(method, "/mcp", body=encoded, headers=h)
+            result = connection.getresponse()
+            payload = result.read(4 * 1024 * 1024 + 1)
+            require(len(payload) <= 4 * 1024 * 1024, "bounded HTTP response")
+            require(token.encode("ascii") not in payload, "response must never reflect pairing token")
+            response_headers = {k.lower(): v for k, v in result.getheaders()}
+            require(not any(token in v for v in response_headers.values()), "headers must never reflect pairing token")
+            decoded = json.loads(payload) if payload else None
+            return result.status, decoded, response_headers
+        finally:
+            connection.close()
+
+    def modern(method="tools/list", params=None, request_id=1, version=MODERN):
+        p = dict(params or {})
+        p["_meta"] = {VERSION: version, CAPS: {}, INFO: CLIENT}
+        body = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": p}
+        h = {"MCP-Protocol-Version": version, "Mcp-Method": method}
+        if method in ("tools/call", "prompts/get", "resources/read"):
+            name = p.get("uri" if method == "resources/read" else "name", "")
+            if not name.isascii() or name.strip() != name or any(ord(c) < 32 or ord(c) >= 127 for c in name):
+                name = "=?base64?" + base64.b64encode(name.encode("utf-8")).decode("ascii") + "?="
+            h["Mcp-Name"] = name
+        return body, h
+
+    def rpc_error(response, status, code, label):
+        actual, body, _ = response
+        require(actual == status and isinstance(body, dict) and body.get("jsonrpc") == "2.0"
+                and isinstance(body.get("error"), dict) and body["error"].get("code") == code, label)
+        passed(label)
+        return body
+
+    body, headers = modern()
+    for verb in ("POST", "GET"):
+        status, _, _ = request(verb, body if verb == "POST" else None, headers, authenticated=False)
+        require(status == 401, "missing token must be denied for " + verb)
+    passed("missing token denied for POST and GET")
+    bad = dict(headers, Authorization="Bearer " + ("0" if token[0] != "0" else "1") + token[1:])
+    require(request(body=body, headers=bad)[0] == 401, "wrong token denied")
+    passed("wrong token denied")
+
+    for verb in ("GET", "DELETE"):
+        require(request(verb, headers=headers)[0] == 405, "authenticated " + verb + " must return 405")
+    passed("stateless GET and DELETE return 405")
+    require(request(body=body, headers=dict(headers, Origin="http://untrusted.invalid"))[0] == 403, "foreign Origin denied")
+    require(request(body=body, headers=dict(headers, Host="untrusted.invalid"))[0] == 403, "foreign Host denied")
+    passed("Origin and Host rebinding denied")
+
+    # More than one server recv buffer must remain after header rejection,
+    # regardless of TCP coalescing. A close with unread bytes can erase the HTTP
+    # error with RST; verify the complete response and graceful EOF instead.
+    large_body = json.dumps({"padding": "x" * 32768}, separators=(",", ":")).encode("ascii")
+    for override, expected, label in (
+        ({"Origin": "http://untrusted.invalid"}, 403, "Origin"),
+        ({"Host": "untrusted.invalid"}, 403, "Host"),
+        ({"Transfer-Encoding": "chunked"}, 400, "ambiguous framing"),
+    ):
+        _, mirrored = modern()
+        split_headers = {"Host": authority, "Authorization": "Bearer " + token,
+                         "Content-Type": "application/json",
+                         "Accept": "application/json, text/event-stream",
+                         "Content-Length": str(len(large_body)), **mirrored, **override}
+        wire_headers = ("POST /mcp HTTP/1.1\r\n" +
+                        "".join(key + ": " + value + "\r\n" for key, value in split_headers.items()) +
+                        "\r\n").encode("ascii")
+        with socket.create_connection((str(address), url.port), timeout=args.timeout) as connection:
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            connection.sendall(wire_headers)
+            connection.sendall(large_body[:16384])
+            connection.sendall(large_body[16384:])
+            connection.shutdown(socket.SHUT_WR)
+            reply = http.client.HTTPResponse(connection)
+            try:
+                reply.begin()
+                payload = reply.read(4 * 1024 * 1024 + 1)
+                require(reply.status == expected and len(payload) <= 4 * 1024 * 1024,
+                        "fragmented " + label + " rejection must deliver HTTP error")
+                require(token.encode("ascii") not in payload, "fragmented denial must not reflect token")
+                require(connection.recv(1) == b"", "fragmented rejection must end with graceful EOF")
+            finally:
+                reply.close()
+        passed("fragmented " + label + " denial drains unread body without reset")
+
+    status, discovered, _ = request(body=modern("server/discover")[0], headers=modern("server/discover")[1])
+    require(status == 200 and isinstance(discovered, dict), "modern discovery response")
+    result = discovered.get("result", {})
+    require(MODERN in result.get("supportedVersions", []) and LEGACY in result.get("supportedVersions", [])
+            and result.get("resultType") == "complete" and result.get("cacheScope") == "private"
+            and result.get("ttlMs") == 0, "modern discovery schema")
+    passed("current per-request discovery and cache schema")
+    status, listed, response_headers = request(body=body, headers=dict(headers, Origin=origin))
+    result = listed.get("result", {}) if isinstance(listed, dict) else {}
+    require(status == 200 and isinstance(result.get("tools"), list) and result.get("resultType") == "complete"
+            and result.get("cacheScope") == "private" and result.get("ttlMs") == 0
+            and isinstance(result.get("_meta", {}).get("io.modelcontextprotocol/serverInfo"), dict)
+            and response_headers.get("access-control-allow-origin") == origin, "modern tools/list schema")
+    passed("current tools/list with exact numeric Origin")
+    require(all(isinstance(tool, dict) and isinstance(tool.get("name"), str)
+                and tool.get("inputSchema", {}).get("type") == "object" for tool in result["tools"]), "tool input schemas")
+    passed("published tool schemas are objects")
+    huge_id = 9007199254740993
+    b, h = modern("ping", request_id=huge_id)
+    require(request(body=b, headers=h)[1].get("id") == huge_id, "large request ID precision")
+    passed("JSON numeric ID lexeme preserves precision")
+
+    b, h = modern(version="1900-01-01")
+    error = rpc_error(request(body=b, headers=h), 400, -32022, "unknown version rejected with supported versions")
+    require(set(error["error"].get("data", {}).get("supported", [])) == {MODERN, LEGACY}, "supported version list")
+    b, h = modern()
+    for field in ("MCP-Protocol-Version", "Mcp-Method"):
+        missing = dict(h);missing[field] = None
+        rpc_error(request(body=b, headers=missing), 400, -32020, "missing " + field + " rejected")
+    rpc_error(request(body=b, headers=dict(h, **{"Mcp-Method": "ping"})), 400, -32020, "mirrored method mismatch rejected")
+    b, h = modern("tools/call", {"name": "probe-must-not-execute", "arguments": {}})
+    rpc_error(request(body=b, headers=dict(h, **{"Mcp-Name": "different"})), 400, -32020, "mirrored name mismatch rejected before tool execution")
+    for name in ("__mcp_probe_世界__", " __mcp_probe_padded__ "):
+        b, h = modern("tools/call", {"name": name, "arguments": {}})
+        rpc_error(request(body=b, headers=h), 400, -32020, "Base64 mirrored name decoded and validated before tool dispatch")
+    # A literal name matching the transport's Base64 sentinel is inherently
+    # ambiguous and cannot round-trip; require rejection before tool dispatch.
+    b, h = modern("tools/call", {"name": "=?base64?cHJvYmU=?=", "arguments": {}})
+    rpc_error(request(body=b, headers=h), 400, -32020, "ambiguous Base64 sentinel rejected before tool dispatch")
+    b, h = modern()
+    b["params"]["_meta"].pop(CAPS)
+    rpc_error(request(body=b, headers=h), 400, -32602, "current per-request client capabilities required")
+    b, h = modern()
+    b["params"]["_meta"][VERSION] = LEGACY
+    rpc_error(request(body=b, headers=h), 400, -32020, "body and header protocol versions must match")
+    b, h = modern("method-not-implemented")
+    rpc_error(request(body=b, headers=h), 404, -32601, "current unknown method returns JSON-RPC 404")
+
+    _, h = modern()
+    for encoded, code, label in (
+        (b'[{"jsonrpc":"2.0","id":1,"method":"ping"}]', -32600, "JSON-RPC batches rejected"),
+        (b'{"jsonrpc":"2.0","jsonrpc":"2.0","id":1,"method":"ping"}', -32700, "duplicate JSON keys rejected"),
+        (b'{"jsonrpc":"2.0","id":1,"method":"\\ud800"}', -32700, "lone Unicode surrogate rejected"),
+        (b'{"jsonrpc":"2.0","id":1,"method":"\xff"}', -32700, "invalid UTF-8 rejected"),
+        (b'{"jsonrpc":"2.0","id":null,"method":"ping"}', -32600, "null request ID rejected"),
+        (b'{"jsonrpc":"2.0","id":1,"result":{}}', -32600, "client response rejected"),
+        (b'{"value":' + b'[' * 70 + b'0' + b']' * 70 + b'}', -32700, "excessive JSON depth rejected"),
+    ):
+        rpc_error(request(body=encoded, headers=h), 400, code, label)
+    require(request(body=b"", headers=dict(h, **{"Content-Length": str(1024 * 1024 + 1)}))[0] == 413, "oversize body rejected before upload")
+    passed("oversize Content-Length rejected")
+    require(request(body=b"{}", headers=dict(h, **{"Transfer-Encoding": "chunked"}))[0] == 400, "ambiguous HTTP framing rejected")
+    passed("Transfer-Encoding framing rejected")
+
+    initialize = {"jsonrpc": "2.0", "id": 80, "method": "initialize", "params": {
+        "protocolVersion": LEGACY, "capabilities": {}, "clientInfo": CLIENT}}
+    status, initialized, _ = request(body=initialize)
+    require(status == 200 and initialized.get("result", {}).get("protocolVersion") == LEGACY,
+            "legacy initialize without version header")
+    legacy_headers = {"MCP-Protocol-Version": LEGACY}
+    status, accepted, _ = request(body={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=legacy_headers)
+    require(status == 202 and accepted is None, "legacy notification must return empty 202")
+    status, listed, _ = request(body={"jsonrpc": "2.0", "id": 81, "method": "tools/list", "params": {}}, headers=legacy_headers)
+    require(status == 200 and isinstance(listed.get("result", {}).get("tools"), list), "legacy tools/list")
+    passed("2025-11-25 initialize, empty 202 notification, and tools/list")
+
+    if args.slow_clients:
+        for suffix, bound, label in ((b"", 4.5, "headers"), (b"\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: 100\r\n\r\n{", 6.5, "body")):
+            with socket.create_connection((str(address), url.port), timeout=8) as slow:
+                start = time.monotonic()
+                slow.sendall(("POST /mcp HTTP/1.1\r\nHost: " + authority + "\r\nAuthorization: Bearer " + token).encode("ascii") + suffix)
+                b, h = modern("ping")
+                require(request(body=b, headers=h)[0] == 200, "slow client must not block other requests")
+                reply = slow.recv(4096)
+                require(reply.startswith(b"HTTP/1.1 408 ") and time.monotonic() - start < bound,
+                        "slow " + label + " absolute deadline")
+            passed("slow " + label + " bounded without starving authenticated peer")
+    print("PASS", len(checks), "read-only transport checks; WLAN changes/disable/rotation require device lifecycle checks")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (AssertionError, ValueError, OSError, http.client.HTTPException, json.JSONDecodeError) as error:
+        # Never echo server-controlled data, URLs containing credentials or exception strings.
+        print("FAIL " + (str(error) if isinstance(error, AssertionError) else type(error).__name__), file=sys.stderr)
+        sys.exit(1)

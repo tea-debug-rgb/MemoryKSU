@@ -15,6 +15,7 @@
 #include "util/files.h"
 #include "util/format.h"
 #include "util/json.h"
+#include "mcp/tools.h"
 namespace memk::script {
 namespace {
 constexpr size_t kSourceLimit = 1u << 20;
@@ -75,6 +76,7 @@ void Scheduler::stop(Entry& entry) {
     if (entry.run->worker.joinable()) entry.run->worker.join();
 }
 void Scheduler::shutdown() {
+    std::lock_guard<std::mutex> manager(managerMutex_);
     {
         std::lock_guard<std::mutex> lock(overlayMutex_);
         overlayToken_.clear();
@@ -84,6 +86,7 @@ void Scheduler::shutdown() {
     for (auto& [name, entry] : entries_) { (void)name; stop(entry); }
 }
 bool Scheduler::init(std::string& error) {
+    std::lock_guard<std::mutex> manager(managerMutex_);
     if (!activity_.init(error) || !privateDirectory(kScriptsDir, error) || !store_.load(error)) return false;
     session_ = std::to_string(getpid()) + "-" + std::to_string(activityMillis()) + "-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
@@ -92,7 +95,7 @@ bool Scheduler::init(std::string& error) {
     while (const dirent* item = readdir(dir)) {
         const std::string name = item->d_name;
         if (name == "." || name == "..") continue;
-        if (!validScriptName(name) || entries_.size() >= kMaxScripts) {
+        if (!validScriptName(name) || name == "mcp-agent" || entries_.size() >= kMaxScripts) {
             error = "invalid installed script directory or more than 32 scripts"; closedir(dir); return false;
         }
         const std::string path = std::string(kScriptsDir) + "/" + name;
@@ -105,10 +108,11 @@ bool Scheduler::init(std::string& error) {
             closedir(dir); return false;
         }
         entry.revision = uniqueId();
+        entry.contentHash = mcp::contentHash(data);
         entries_.emplace(name, std::move(entry));
     }
     closedir(dir);
-    return true;
+    return loadReviews(error);
 }
 bool Scheduler::install(const std::string& sourceDir, std::string& error) {
     std::string manifestText, source;
@@ -127,6 +131,7 @@ bool Scheduler::installBundle(const std::string& bundle, std::string& installedN
         if (error.empty()) error = "bundle exceeds import limit";
         return false;
     }
+    if (manifest.name == "mcp-agent") { error = "mcp-agent is reserved for MCP memory permissions"; return false; }
     const auto found = entries_.find(manifest.name);
     if (found != entries_.end() && found->second.run && found->second.run->running.load()) {
         error = "stop the script before replacing it"; return false;
@@ -162,7 +167,7 @@ bool Scheduler::installBundle(const std::string& bundle, std::string& installedN
     if (!writeAtomic(directory, "bundle", bundle, error)) return rollback();
     if (found != entries_.end()) stop(found->second);
     const std::string name = manifest.name;
-    entries_[name] = Entry{std::move(manifest), std::move(source), {}, uniqueId()};
+    entries_[name] = Entry{std::move(manifest), std::move(source), {}, uniqueId(), mcp::contentHash(bundle)};
     installedName = name;
     if (!activity_.record("install", name, fresh ? "installed; disabled with no approvals" : "replaced; disabled with all approvals revoked", error)) {
         error = "bundle installed but " + error; return false;
@@ -171,6 +176,7 @@ bool Scheduler::installBundle(const std::string& bundle, std::string& installedN
 }
 bool Scheduler::start(const std::string& name, std::string& error) {
     Entry& entry = entries_.at(name);
+    if (pendingScript(name)) { error = "script has an unreviewed submission"; return false; }
     if (entry.run && entry.run->running.load()) { error = "script is already running"; return false; }
     size_t active = 0;
     for (const auto& [id, current] : entries_) { (void)id; if (current.run && current.run->running.load()) ++active; }
@@ -192,7 +198,9 @@ bool Scheduler::start(const std::string& name, std::string& error) {
         ctx.engine = &engine;
         ctx.stopRequested = &run->stop;
         ctx.sandboxDir = child(std::string(kScriptsDir) + "/" + name, "data");
-        ctx.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        ctx.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(manifest.runtimeSeconds);
+        if ((manifest.capabilities & static_cast<unsigned>(Capability::TimeUnlimited)) != 0)
+            ctx.unlimited = [&engine] { return engine.allows(perms::Capability::TimeUnlimited, ""); };
         ctx.permissionDenied = [this, name, run, &denied](const std::string& reason) {
             // Denials are security metadata, independent of the logs grant. A script
             // can catch them in a tight pcall loop: bound durable writes per run.
@@ -272,11 +280,14 @@ std::string Scheduler::describe(const std::string& name, const Entry& entry, boo
         }
     }
     lines += ']';
-    return format("{\"name\":%s,\"revision\":%s,\"version\":%s,\"description\":%s,\"enabled\":%s,\"running\":%s,"
-                  "\"capabilitiesRequested\":%u,\"capabilitiesGranted\":%u,\"targets\":%s,\"error\":%s,\"console\":%s}",
-                  jsonString(name).c_str(), jsonString(entry.revision).c_str(), jsonString(entry.manifest.version).c_str(), jsonString(entry.manifest.description).c_str(),
+    return format("{\"name\":%s,\"revision\":%s,\"contentHash\":%s,\"version\":%s,\"description\":%s,\"enabled\":%s,\"running\":%s,"
+                  "\"capabilitiesRequested\":%u,\"capabilitiesGranted\":%u,\"runtimeSeconds\":%u,\"unlimited\":%s,\"targets\":%s,\"error\":%s,\"console\":%s}",
+                  jsonString(name).c_str(), jsonString(entry.revision).c_str(), jsonString(entry.contentHash).c_str(),
+                  jsonString(entry.manifest.version).c_str(), jsonString(entry.manifest.description).c_str(),
                   grants.enabled ? "true" : "false", entry.run && entry.run->running.load() ? "true" : "false",
-                  entry.manifest.capabilities, grants.capabilities, targets.c_str(), jsonString(error).c_str(), lines.c_str());
+                  entry.manifest.capabilities, grants.capabilities, entry.manifest.runtimeSeconds,
+                  (entry.manifest.capabilities & grants.capabilities & 8u) != 0 ? "true" : "false",
+                  targets.c_str(), jsonString(error).c_str(), lines.c_str());
 }
 std::string Scheduler::console(const Entry& entry, uint64_t after, const std::string& runId) {
     if (!entry.run) return "{\"runId\":\"\",\"reset\":" + std::string(runId.empty() ? "false" : "true") +
@@ -305,6 +316,7 @@ std::string Scheduler::console(const Entry& entry, uint64_t after, const std::st
         ",\"error\":" + jsonString(run->error) + ",\"lines\":" + lines + "}";
 }
 Reply Scheduler::command(const std::vector<std::string>& args) {
+    std::lock_guard<std::mutex> manager(managerMutex_);
     if (!upload_.token.empty() && std::chrono::steady_clock::now() >= upload_.deadline) upload_ = {};
     auto reply = execute(args);
     if (reply.json.size() > (2u << 20))
@@ -336,6 +348,7 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
         const size_t limit = op == "import-chunk" && i == 3 ? 32768 : 4096;
         if (args[i].size() > limit || args[i].find('\0') != std::string::npos) return failure("invalid command argument length or NUL byte");
     }
+    if (op == "reviews" || op == "review-approve" || op == "review-reject") return reviewCommand(args);
     if (op == "overlay-open" || op == "overlay-poll" || op == "overlay-close") {
         std::lock_guard<std::mutex> lock(overlayMutex_);
         expireOverlay();
@@ -356,17 +369,21 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
         }
         overlayDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(15);
         std::string events = "[";
-        for (const auto& event : overlayEvents_) {
+        while (!overlayEvents_.empty()) {
+            const auto& event = overlayEvents_.front();
             const auto entry = entries_.find(event.script);
-            // Grant mutations purge events under this lock, including revoke then
-            // regrant. Revision additionally pins queued output to installed code.
-            if (entry == entries_.end() || entry->second.revision != event.revision) continue;
-            if (events.size() != 1) events += ',';
-            events += "{\"script\":" + jsonString(event.script) + ",\"kind\":" + jsonString(event.kind) +
+            // Revision additionally pins queued output to installed code.
+            if (entry == entries_.end() || entry->second.revision != event.revision) {
+                overlayEvents_.pop_front(); continue;
+            }
+            const std::string item = "{\"script\":" + jsonString(event.script) + ",\"kind\":" + jsonString(event.kind) +
                 ",\"title\":" + jsonString(event.title) + ",\"body\":" + jsonString(event.body) + "}";
+            if (events.size() + item.size() > (128u << 10)) break;
+            if (events.size() != 1) events += ',';
+            events += item;
+            overlayEvents_.pop_front();
         }
-        overlayEvents_.clear();
-        return success("{\"events\":" + events + "]}");
+        return success("{\"events\":" + events + "],\"reviews\":" + reviewsJson().dump() + "}");
     }
     if (op == "info" && args.size() == 1) {
         size_t enabled = 0, running = 0;
@@ -422,6 +439,34 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
         return success(out + "]");
     }
     if (op == "install" && args.size() == 2) return install(args[1], error) ? success() : failure(error);
+    if (args.size() >= 2 && args[1] == "mcp-agent") {
+        auto grants = store_.grants("mcp-agent");
+        if (op == "show" && args.size() == 2) {
+            std::string packages = "[";
+            for (const auto& [package, bits] : grants.packages) {
+                if (packages.size() != 1) packages += ',';
+                packages += "{\"package\":" + jsonString(package) + ",\"requested\":" + std::to_string(bits) +
+                    ",\"granted\":" + std::to_string(bits) + "}";
+            }
+            return success("{\"name\":\"mcp-agent\",\"enabled\":" + std::string(grants.enabled ? "true" : "false") +
+                ",\"targets\":" + packages + "]}");
+        }
+        if (op == "reset" && args.size() == 2)
+            return removeGrants("mcp-agent", error) ? success() : failure(error);
+        if (op == "disable" && args.size() == 2)
+            return removeGrants("mcp-agent", error) ? success() : failure(error);
+        if (op == "revoke" && args.size() == 4) {
+            const unsigned bit = args[3] == "read" ? 1u : args[3] == "write" ? 2u : 0u;
+            if (bit == 0 || !validPackageName(args[2])) return failure("invalid package or memory permission");
+            const auto found = grants.packages.find(args[2]);
+            if (found != grants.packages.end()) {
+                found->second &= ~bit;
+                if (found->second == 0) grants.packages.erase(found);
+            }
+            return setGrants("mcp-agent", grants, error) ? success() : failure(error);
+        }
+        return failure("mcp-agent grants require a fresh memory review; supported administration: show/revoke/disable/reset");
+    }
     if (args.size() < 2 || !validScriptName(args[1]) || entries_.count(args[1]) == 0) return failure("unknown installed script");
     const std::string& name = args[1];
     Entry& entry = entries_.at(name);
@@ -432,6 +477,7 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
         return success(console(entry, after, args[3]));
     }
     if (op == "approve" && args.size() >= 4 && args.size() <= 20) {
+        if (pendingScript(name)) return failure("pending MCP submission requires review-approve");
         if (args[2] != entry.revision) return failure("stale script revision; reload before approving");
         uint64_t capabilities = 0;
         if (!decimal(args[3], capabilities) || (capabilities & ~static_cast<uint64_t>(entry.manifest.capabilities)) != 0)
@@ -485,6 +531,7 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
     }
     auto grants = store_.grants(name);
     if ((op == "enable" || op == "disable") && args.size() == 2) {
+        if (op == "enable" && pendingScript(name)) return failure("script has an unreviewed submission");
         grants.enabled = op == "enable";
         if (!setGrants(name, grants, error)) return failure(error);
         if (!grants.enabled) stop(entry);
@@ -492,6 +539,7 @@ Reply Scheduler::execute(const std::vector<std::string>& args) {
     }
     if ((op == "grant" || op == "revoke") && args.size() == 4) {
         const bool allow = op == "grant";
+        if (allow && pendingScript(name)) return failure("pending MCP submission requires review-approve");
         if (args[2] == "capability") {
             unsigned bit = 0;
             if (!capabilityFromName(args[3], bit) || (entry.manifest.capabilities & bit) == 0) return failure("capability is not requested by manifest");

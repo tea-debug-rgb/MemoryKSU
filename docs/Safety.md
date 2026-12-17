@@ -91,6 +91,29 @@ an unrelated root program can do. Background: Android's
 [proc interfaces](https://docs.kernel.org/filesystems/proc.html) and the Linux
 [`process_vm_readv` / `process_vm_writev` interface](https://man7.org/linux/man-pages/man2/process_vm_readv.2.html).
 
+## Phase 2 agent and runtime boundaries
+
+MCP is OFF by default and after a daemon restart. Enabling binds one verified Wi-Fi
+private IPv4 address, never a wildcard/cellular/VPN fallback. A fresh cryptographic bearer
+token is required on every request and rotates on re-enable. The server validates numeric
+Host/Origin and LAN peers; Android/OEM networking or SELinux restrictions fail closed.
+This is plain HTTP on a trusted LAN: pairing does not encrypt memory contents or tokens
+against a network observer. Keep the network private, disable when finished, and do not
+forward its port. Discovery never advertises the token.
+
+Agent submissions and changed code require fresh explicit local-user review. An agent has
+no approval tool; granting `mcp-run` is separate from target-memory permissions. Reviewed
+scripts remain disabled until explicitly enabled. Memory tools run under the reserved
+`mcp-agent` identity through the same fail-closed engine; first-use requests cannot execute
+before their package grants are approved. Typed, scanned and pointer-derived writes still
+use write-ahead attribution. Read-only docs tools cannot access scripts or grants.
+
+Bounded scripts have manifest budgets of 1..3600 seconds (default 30). Only the requested,
+user-approved and still-enabled `time-unlimited` capability removes that deadline. Stop
+always remains available; unlimited does not remove heap, transfer, scan or watch-count
+limits. Unlimited grants are distinctly badged in both UIs, and runs remain in History.
+Polling observes sampled changes, not every intermediate write made between samples.
+
 ## Stop, disable, remove and uninstall are different
 
 | Action | What stops / what survives |

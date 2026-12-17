@@ -46,6 +46,10 @@ p, dd { overflow-wrap: anywhere; }
 .warning { color: var(--warning); }
 .status { color: var(--muted); font-size: 13px; }
 .badge { display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--bg); border-radius: 20px; padding: 4px 9px; font-size: 11px; font-weight: 600; white-space: normal; }
+.badge.unlimited { color: var(--warning); border-color: var(--warning); font-weight: 800; }
+.review-source { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 45vh; overflow-y: auto; font-size: 12px; }
+#settings input { display: block; width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg); color: var(--fg); }
+#settings label { display: block; }
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .stat { display: flex; flex-direction: column; gap: 2px; padding: 16px; }
 .stat strong { font-size: 28px; font-weight: 600; line-height: 1.2; }
@@ -82,7 +86,7 @@ label { font-size: 13px; }
 .script-list { gap: 0; }
 .script-actions { padding-top: 7px; }
 .script-actions button { padding-inline: 11px; }
-.bottom-nav { position: fixed; inset: auto 0 0; z-index: 5; display: grid; grid-template-columns: repeat(4, 1fr); background: var(--surface); border-top: 1px solid var(--border); padding: 7px max(8px, calc((100% - 860px) / 2)) calc(7px + max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px))); }
+.bottom-nav { position: fixed; inset: auto 0 0; z-index: 5; display: grid; grid-template-columns: repeat(5, 1fr); background: var(--surface); border-top: 1px solid var(--border); padding: 7px max(8px, calc((100% - 860px) / 2)) calc(7px + max(env(safe-area-inset-bottom, 0px), var(--window-inset-bottom, 0px))); }
 .bottom-nav button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--muted); border: 0; background: transparent; border-radius: 12px; min-height: 57px; font-size: 11px; padding: 6px; }
 .bottom-nav button[aria-selected=true] { color: var(--accent); background: var(--raised); }
 .bottom-nav svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }

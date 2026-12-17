@@ -51,6 +51,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     private final Handler main = new Handler(Looper.getMainLooper());
     private RootClient commands;
     private RootClient lease;
+    private McpDiscovery discovery;
     private final AtomicBoolean shutdown = new AtomicBoolean();
     private final AtomicLong selectionVersion = new AtomicLong();
     private final AtomicInteger pendingEventCount = new AtomicInteger();
@@ -74,6 +75,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     private int availableWidth;
     private int availableHeight;
     private JSONArray latestScripts = new JSONArray();
+    private JSONArray latestReviews = new JSONArray();
     private String selected = "";
     private String consoleText = "";
     private String consoleState = "Waiting for daemon.";
@@ -107,6 +109,8 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         commands = new RootClient();
         lease = new RootClient();
         try {
+            // NSD cleanup callbacks must survive stopRuntime clearing the service's UI queue.
+            discovery = new McpDiscovery(this, new Handler(Looper.getMainLooper()));
             if (!Settings.canDrawOverlays(this)) throw new IOException("Overlay access is disabled in Android Settings");
             // A public non-activity window context derived from this app, never another package:
             // https://developer.android.com/reference/android/content/Context#createWindowContext(android.view.Display,int,android.os.Bundle)
@@ -229,6 +233,39 @@ public final class OverlayService extends Service implements MiniMenuView.Action
                 });
             } catch (Exception failure) {
                 failClosed("Script action interrupted; outcome may be unknown. No retry. " + safeMessage(failure));
+            } finally {
+                main.post(() -> {
+                    if (stopping) return;
+                    busyName = "";
+                    render();
+                    requestRefresh();
+                });
+            }
+        });
+    }
+
+    @Override public void onReview(String id, String revision, int capabilities, String[] packages, boolean approve) {
+        if (stopping || !ready || !busyName.isEmpty()) return;
+        busyName = "review";
+        actionError = "";
+        render();
+        worker.execute(() -> {
+            try {
+                commands.review(id, revision, capabilities, packages, approve);
+                main.post(() -> {
+                    if (stopping) return;
+                    latestReviews = new JSONArray();
+                    actionError = approve
+                        ? "Selected requests approved. Script stays disabled; enable/run separately in WebUI Scripts."
+                        : "Submission rejected.";
+                });
+            } catch (RootClient.RequestException failure) {
+                main.post(() -> {
+                    if (stopping) return;
+                    actionError = "Review refused · " + safeMessage(failure) + ". Refresh and review the current revision.";
+                });
+            } catch (Exception failure) {
+                failClosed("Review interrupted; outcome may be unknown. No retry. " + safeMessage(failure));
             } finally {
                 main.post(() -> {
                     if (stopping) return;
@@ -381,6 +418,8 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         worker.execute(() -> {
             try {
                 JSONArray scripts = commands.listScripts();
+                JSONArray reviews = commands.reviews();
+                JSONObject mcp = commands.mcpStatus();
                 String next = chooseScript(scripts, requested);
                 if (version != selectionVersion.get() || stopping) return;
                 if (!next.equals(consoleScript)) {
@@ -401,6 +440,8 @@ public final class OverlayService extends Service implements MiniMenuView.Action
                 main.post(() -> {
                     if (stopping || version != selectionVersion.get()) return;
                     latestScripts = scripts;
+                    latestReviews = reviews;
+                    discovery.update(mcp);
                     selected = requestedSelection = next;
                     consoleText = text;
                     consoleState = state;
@@ -509,10 +550,13 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     }
 
     private void render() {
-        if (!stopping && menu != null)
-            menu.render(latestScripts, selected, connection, consoleText, consoleState,
+        if (!stopping && menu != null) {
+            menu.renderReviews(latestReviews, ready && busyName.isEmpty());
+            menu.render(latestScripts, selected, connection +
+                (discovery == null ? "" : "\n" + discovery.description()), consoleText, consoleState,
                 actionError.isEmpty() ? refreshError : refreshError.isEmpty() ? actionError : actionError + "\n" + refreshError,
                 busyName, ready);
+        }
     }
 
     private static ArrayList<OverlayEvent> parseEvents(JSONArray batch) throws Exception {
@@ -664,6 +708,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         shutdown.set(true);
         ready = false;
         main.removeCallbacksAndMessages(null);
+        if (discovery != null) discovery.close();
         if (commands != null) commands.cancel();
         if (lease != null) lease.cancel();
         if (worker != null) worker.shutdownNow();

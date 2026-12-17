@@ -47,8 +47,11 @@ Decision Engine::check(Capability capability, std::string_view package, std::str
         }
         case Capability::Logs:
         case Capability::Overlay:
-        case Capability::SandboxIo: {
-            const unsigned bit = capability == Capability::Logs ? 1u : capability == Capability::Overlay ? 2u : 4u;
+        case Capability::SandboxIo:
+        case Capability::TimeUnlimited:
+        case Capability::McpRun: {
+            const unsigned bit = capability == Capability::Logs ? 1u : capability == Capability::Overlay ? 2u :
+                capability == Capability::SandboxIo ? 4u : capability == Capability::TimeUnlimited ? 8u : 16u;
             if ((manifest_.capabilities & bit) == 0) {
                 reason = std::string("the script does not request the ") + script::capabilityName(bit) + " capability";
                 return Decision::NotTarget;

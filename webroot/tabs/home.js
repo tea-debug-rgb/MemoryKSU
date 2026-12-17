@@ -35,7 +35,7 @@ export function mount(container) {
       install, open,
       el('p', {className: 'muted small'}, 'Primary Android user only. Grant overlay access in Android Settings and root access separately in KernelSU. Script permissions are approved here, never by the companion.')),
     el('article', {className: 'card'}, el('h3', {}, 'Runtime limits'),
-      el('p', {className: 'muted'}, '64 MiB per Lua VM · 30 seconds per run · 4 concurrent scripts.'))
+      el('p', {className: 'muted'}, '64 MiB per Lua VM · manifest budget 1–3600 seconds (default 30) · approved time-unlimited removes the cap · 4 concurrent scripts.'))
   );
   return {
     activate() {}, deactivate() {},

@@ -91,7 +91,7 @@ def script_projection(entries):
         require(type(entry.get("enabled")) is bool, "missing script enabled flag")
         projected = {"enabled": entry["enabled"]}
         for field in ("capabilitiesRequested", "capabilitiesGranted"):
-            require(type(entry.get(field)) is int and 0 <= entry[field] <= 7,
+            require(type(entry.get(field)) is int and 0 <= entry[field] <= 31,
                     "invalid script capability fields")
             projected[field] = entry[field]
         targets = entry.get("targets")
@@ -111,7 +111,7 @@ def script_projection(entries):
             packages[package] = {field: target[field] for field in ("requested", "granted")}
         projected["targets"] = packages
         result[name] = projected
-    # Deliberately exclude running/error/console: Lua has a 30-second runtime cap.
+    # Deliberately exclude transient running/error/console state across observations.
     return result
 
 

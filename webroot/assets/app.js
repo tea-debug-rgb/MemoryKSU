@@ -3,10 +3,13 @@ import {mount as scripts} from '../tabs/scripts.js';
 import {mount as consoleTab} from '../tabs/console.js';
 import {mount as history} from '../tabs/history.js';
 import {refreshScripts} from './ui.js';
+import {mount as settings} from '../tabs/settings.js';
+import {pollReviews, disconnectReviews} from './reviews.js';
 
 const panels = new Map([...document.querySelectorAll('main > section')].map(node => [node.id, node]));
 const controllers = {home: home(panels.get('home')), scripts: scripts(panels.get('scripts')),
-  console: consoleTab(panels.get('console')), history: history(panels.get('history'))};
+  console: consoleTab(panels.get('console')), history: history(panels.get('history')),
+  settings: settings(panels.get('settings'))};
 let active = 'home';
 let timer;
 let busy = false;
@@ -43,11 +46,14 @@ async function cycle() {
   busy = true;
   try {
     await refreshScripts();
+    await pollReviews();
     const ready = active !== 'home' || await controllers.home.status();
     connection.textContent = ready ? 'Connected' : 'Unavailable';
     connection.className = ready ? 'badge success' : 'badge error';
   } catch (error) {
     connection.textContent = 'Disconnected'; connection.className = 'badge error';
+    disconnectReviews();
+    controllers.settings.disconnected();
     if (active === 'home') await controllers.home.status();
   } finally {
     busy = false;

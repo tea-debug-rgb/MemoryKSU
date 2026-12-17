@@ -37,10 +37,12 @@ REQUIRED_ENTRIES = (
     "service.sh",
     "uninstall.sh",
 )
-OPTIONAL_PREFIXES = ("webroot/", "samples/")
+OPTIONAL_PREFIXES = ("webroot/", "samples/", "docs/")
+REQUIRED_DOCS = ("Lua-API.md", "Signature-Syntax.md", "Permissions.md", "MCP.md",
+                 "Safety.md", "Build.md", "Architecture.md")
 
 # Extensions stored as text: normalised to LF when packing, CR-free when verified.
-TEXT_EXTENSIONS = {".css", ".html", ".js", ".json", ".prop", ".sh", ".conf", ".lua", ".txt"}
+TEXT_EXTENSIONS = {".css", ".html", ".js", ".json", ".prop", ".sh", ".conf", ".lua", ".txt", ".md"}
 
 REQUIRED_PROPERTIES = ("id", "name", "version", "versionCode", "author", "description")
 MODULE_ID = "memoryksu"
@@ -52,7 +54,8 @@ VERSION_DEFINE_RE = re.compile(r'^#define MEMK_VERSION "([^"]*)"', re.MULTILINE)
 # AGENTS.md §1.4: the only writable locations of the whole project.
 WRITABLE_PREFIXES = ("/data/adb/memoryksu", "/data/adb/modules", "/data/local/tmp/memoryksu")
 # Paths the module may read or execute but never write. Extend only after checking AGENTS.md.
-READONLY_PREFIXES = ("/dev/null", "/system/bin/sh", "/proc", "/data/system/packages.list")
+READONLY_PREFIXES = ("/dev/null", "/system/bin/sh", "/proc", "/data/system/packages.list",
+                     "/sys/class/net")
 ABSOLUTE_PATH_RE = re.compile(r"(?<![\w./-])(/[A-Za-z0-9_.+@%-]+(?:/[A-Za-z0-9_.+@%-]+)*/?)")
 
 # Operations the module must never perform: AGENTS.md §1.1-1.3 (partitions, block devices),
@@ -119,8 +122,10 @@ def strip_shell_comments(text):
 
 
 def strip_c_comments(text):
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    return re.sub(r"//[^\n]*", "", text)
+    # Preserve quoted URLs and character literals: treating their '//' as a
+    # comment corrupts literal boundaries and misclassifies following arithmetic.
+    tokens = r"""//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`"""
+    return re.sub(tokens, lambda match: "" if match.group().startswith(("//", "/*")) else match.group(), text)
 
 
 def pack(stage, out):
@@ -232,6 +237,9 @@ def check_text(name, data):
     if not text.endswith("\n"):
         failures.append("{0}: last line has no newline".format(name))
 
+    # Packaged documentation is read-only prose, not executable module code.
+    if name.startswith("docs/") and name.endswith(".md"):
+        return failures
     if name.endswith(".html"):
         document = WebDocument()
         document.feed(text)
@@ -305,6 +313,24 @@ def check_companion(data):
     return []
 
 
+# These fixed suffixes are joined to an already selected module/sandbox/interface
+# root. They are not standalone absolute paths. Keep this list narrow and require
+# the '+' join at the call site; full device/partition paths remain forbidden.
+NATIVE_JOINED_SUFFIXES = {"/docs", "/phy80211", "/bundle", "/reviews.json"}
+
+
+def native_absolute_paths(code):
+    literals = r"'(?:\\.|[^'\\])*'" + "|" + r'"(?:\\.|[^"\\])*"'
+    for literal in re.finditer(literals, code):
+        if not literal.group().startswith('"'):
+            continue
+        value = literal.group()[1:-1]
+        if (value in NATIVE_JOINED_SUFFIXES
+                and code[:literal.start()].rstrip().endswith("+")):
+            continue
+        yield from ABSOLUTE_PATH_RE.findall(value)
+
+
 def check_sources(repo):
     """The native sources must not contain the forbidden operations either."""
     failures = []
@@ -334,7 +360,10 @@ def check_sources(repo):
         for label, pattern in FORBIDDEN_IN_NATIVE:
             if pattern.search(code):
                 failures.append("{0}: forbidden operation '{1}' (AGENTS.md §1 and §2)".format(name, label))
-        for absolute in sorted(set(ABSOLUTE_PATH_RE.findall(code))):
+        for absolute in sorted(set(native_absolute_paths(code))):
+            # The fixed MCP HTTP route is not a filesystem access.
+            if absolute == "/mcp":
+                continue
             if not absolute.startswith(WRITABLE_PREFIXES + READONLY_PREFIXES):
                 failures.append("{0}: path {1} is outside the AGENTS.md §1.4 allowlist".format(name, absolute))
     return failures
@@ -376,8 +405,13 @@ def verify(repo, module_zip):
                 failures.append("unexpected entry in the module zip: {0}".format(name))
             if name.startswith("/") or "\\" in name or ".." in name.split("/"):
                 failures.append("unsafe entry name: {0}".format(name))
+            if name.startswith("docs/") and (Path(name).parent.as_posix() != "docs" or Path(name).suffix != ".md"):
+                failures.append("documentation entry must be a top-level Markdown file: " + name)
         if any(name.startswith("webroot/") for name in names) and "webroot/index.html" not in names:
             failures.append("WebUI files require webroot/index.html")
+        for name in REQUIRED_DOCS:
+            if "docs/" + name not in names:
+                failures.append("missing entry in the module zip: docs/" + name)
         for name in REQUIRED_ENTRIES:
             if name not in names:
                 failures.append("missing entry in the module zip: {0}".format(name))

@@ -1,6 +1,7 @@
 #include "manifest.h"
 
 #include <algorithm>
+#include <charconv>
 #include <utility>
 
 #include "../util/append_file.h"
@@ -57,6 +58,8 @@ bool capabilityFromName(std::string_view name, unsigned& bit) {
     if (name == "logs") bit = static_cast<unsigned>(Capability::Logs);
     else if (name == "overlay") bit = static_cast<unsigned>(Capability::Overlay);
     else if (name == "sandbox-io") bit = static_cast<unsigned>(Capability::SandboxIo);
+    else if (name == "time-unlimited") bit = static_cast<unsigned>(Capability::TimeUnlimited);
+    else if (name == "mcp-run") bit = static_cast<unsigned>(Capability::McpRun);
     else return false;
     return true;
 }
@@ -66,6 +69,8 @@ const char* capabilityName(unsigned bit) {
         case static_cast<unsigned>(Capability::Logs): return "logs";
         case static_cast<unsigned>(Capability::Overlay): return "overlay";
         case static_cast<unsigned>(Capability::SandboxIo): return "sandbox-io";
+        case static_cast<unsigned>(Capability::TimeUnlimited): return "time-unlimited";
+        case static_cast<unsigned>(Capability::McpRun): return "mcp-run";
         default: return "?";
     }
 }
@@ -116,6 +121,14 @@ bool parseManifest(std::string_view text, Manifest& manifest, std::string& error
             } else {
                 parsed.description = value;
             }
+        } else if (key == "runtime_seconds") {
+            if ((scalars & 8u) != 0) return fail("duplicate runtime_seconds");
+            scalars |= 8u;
+            unsigned seconds = 0;
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), seconds);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || seconds < 1 || seconds > 3600)
+                return fail("runtime_seconds must be an unsigned integer 1..3600");
+            parsed.runtimeSeconds = seconds;
         } else if (key == "target" || key == "read" || key == "write") {
             if (!validPackageName(value)) return fail("invalid package name");
             if (key == "target") {
@@ -130,7 +143,7 @@ bool parseManifest(std::string_view text, Manifest& manifest, std::string& error
             }
         } else if (key == "capability") {
             unsigned bit = 0;
-            if (!capabilityFromName(value, bit)) return fail("unknown capability (expected logs, overlay or sandbox-io)");
+            if (!capabilityFromName(value, bit)) return fail("unknown capability (expected logs, overlay, sandbox-io, time-unlimited or mcp-run)");
             if ((parsed.capabilities & bit) != 0) return fail("duplicate capability request");
             parsed.capabilities |= bit;
         } else {

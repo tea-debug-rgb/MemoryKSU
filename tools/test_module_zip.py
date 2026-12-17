@@ -64,6 +64,9 @@ def module_files(version):
     files["companion/companion.apk"] = stub_companion()
     files["licenses/Lua.txt"] = b"Lua license\n"
     files["licenses/MemoryKSU.txt"] = b"MemoryKSU license\n"
+    for name in ("Lua-API.md", "Signature-Syntax.md", "Permissions.md", "MCP.md",
+                 "Safety.md", "Build.md", "Architecture.md"):
+        files["docs/" + name] = b"# Reference\n\nRead-only documentation, never reboot or write /dev/block.\n"
     return files
 
 
@@ -129,6 +132,10 @@ def cases(version):
         ("a stray file cannot ship", lambda f: f.__setitem__("README.md", b"x\n"), "unexpected entry"),
         ("APK outside the fixed companion path cannot ship", lambda f: f.__setitem__("frontend/companion.apk", b"PK"), "unexpected entry"),
         ("companion is required", lambda f: f.pop("companion/companion.apk"), "missing entry"),
+        ("Lua reference is required", lambda f: f.pop("docs/Lua-API.md"), "missing entry"),
+        ("documentation cannot bundle executable files", lambda f: f.__setitem__("docs/extra.sh", b"echo x\n"), "top-level Markdown"),
+        ("documentation cannot contain nested paths", lambda f: f.__setitem__("docs/private/extra.md", b"# x\n"), "top-level Markdown"),
+        ("documentation must be UTF-8", lambda f: f.__setitem__("docs/MCP.md", b"\xff\n"), "not UTF-8"),
         ("invalid APK cannot ship", lambda f: f.__setitem__("companion/companion.apk", b"PK"), "invalid archive"),
         ("companion cannot contain secondary dex", lambda f: f.__setitem__("companion/companion.apk", stub_companion({"classes2.dex": b"dex"})), "exactly one dex"),
         ("companion cannot contain native libraries", lambda f: f.__setitem__("companion/companion.apk", stub_companion({"lib/arm64-v8a/libextra.so": b"ELF"})), "no native libraries"),
@@ -183,6 +190,10 @@ def main():
         ("a native ptrace call", 'long probe() { return ptrace(0, 0, 0, 0); }\n', "forbidden operation 'ptrace'"),
         ("a native read-only path is fine", 'const char* kPath = "/proc/%d/status";\n', None),
         ("a native writable path is fine", 'const char* kPath = "/data/adb/memoryksu/state/x";\n', None),
+        ("native division is not a path", 'auto a = size/2; auto b = size/10;\n', None),
+        ("quoted URLs do not corrupt native arithmetic", 'auto url = "http://" + host;\nauto size = amount/10;\n', None),
+        ("a module-root docs suffix is not an absolute path", 'auto p = module + "/docs";\n', None),
+        ("a standalone suffix is still an absolute path", 'auto p = "/docs";\n', "outside the AGENTS.md §1.4 allowlist"),
     ]
     total = len(cases(version)) + len(native_cases)
     for name, source, expected in native_cases:

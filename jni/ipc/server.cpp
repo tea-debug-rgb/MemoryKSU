@@ -6,6 +6,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <cerrno>
+#include <charconv>
+#include <climits>
 #include <cstdio>
 #include <cstring>
 #include "util/files.h"
@@ -63,6 +65,28 @@ bool rootPeer(int fd) {
 Server::~Server() { stop(); }
 bool Server::start(std::string& error) {
     if (!scheduler_.init(error)) return false;
+    char executable[PATH_MAX];
+    const ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable));
+    if (length <= 0 || static_cast<size_t>(length) >= sizeof(executable)) {
+        error = "cannot locate packaged API documentation";
+        return false;
+    }
+    const std::string path(executable, static_cast<size_t>(length));
+    const auto binaryDirectory = path.rfind('/');
+    const auto moduleDirectory = binaryDirectory == std::string::npos ? std::string::npos :
+        path.rfind('/', binaryDirectory - 1);
+    if (moduleDirectory == std::string::npos) {
+        error = "daemon executable has no module directory";
+        return false;
+    }
+    scheduler_.setDocsDirectory(path.substr(0, moduleDirectory) + "/docs");
+    mcp_.configure(
+        [this](std::string_view method, const mcp::Json& params, const mcp::Admission& admitted) {
+            return scheduler_.mcpCall(method, params, admitted);
+        },
+        [this](std::string_view event, std::string_view detail, std::string& reason) {
+            return scheduler_.auditMcp(event, detail, reason);
+        });
     fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd_ < 0) { error = strerror(errno); return false; }
     if (unlink(kSocket) != 0 && errno != ENOENT) { error = strerror(errno); return false; }
@@ -76,6 +100,7 @@ bool Server::start(std::string& error) {
 void Server::stop() {
     stopping_.store(true);
     if (thread_.joinable()) thread_.join();
+    mcp_.shutdown();
     scheduler_.shutdown();
     if (fd_ >= 0) { close(fd_); fd_ = -1; unlink(kSocket); }
 }
@@ -100,7 +125,32 @@ void Server::serve() {
             args.emplace_back(input.substr(0, length)); input.remove_prefix(length);
         }
         if (!valid || !input.empty()) continue;
-        auto reply = scheduler_.command(args);
+        script::Reply reply;
+        const std::string operation = args.empty() ? "" : args[0];
+        if (operation == "mcp-status" || operation == "mcp-enable" || operation == "mcp-disable") {
+            std::string error;
+            bool ok = false;
+            if (operation == "mcp-status" && args.size() == 1) {
+                ok = true;
+            } else if (operation == "mcp-disable" && args.size() == 1) {
+                mcp_.disable();
+                ok = scheduler_.auditMcp("mcp-disable", "disabled by local administrator", error);
+            } else if (operation == "mcp-enable" && args.size() == 3) {
+                unsigned port = 0;
+                const auto parsed = std::from_chars(args[2].data(), args[2].data() + args[2].size(), port);
+                if (args[2].empty() || parsed.ec != std::errc{} || parsed.ptr != args[2].data() + args[2].size() || port > 65535) {
+                    error = "MCP port must be an integer in 0..65535";
+                } else {
+                    ok = mcp_.enable(args[1], static_cast<uint16_t>(port), error);
+                }
+            } else {
+                error = "mcp-status/mcp-disable take no arguments; mcp-enable needs Wi-Fi IPv4 and port";
+            }
+            reply = {ok, ok ? "{\"ok\":true,\"data\":" + mcp_.status().dump() + "}" :
+                "{\"ok\":false,\"error\":" + jsonString(error) + "}"};
+        } else {
+            reply = scheduler_.command(args);
+        }
         if (reply.json.size() > kMaxFrame) reply.json = "{\"ok\":false,\"error\":\"response exceeds 2 MiB; use show for one script\"}";
         frame(client.get(), reply.json, true);
     }
@@ -127,6 +177,10 @@ int request(const std::vector<std::string>& args) {
         std::fputs("daemon protocol error or timeout\n", stderr); return 1;
     }
     std::fputs((data + "\n").c_str(), stdout);
-    return data.starts_with("{\"ok\":true,") ? 0 : 1;
+    mcp::Json reply;
+    std::string error;
+    if (!mcp::parseJson(data, reply, error)) return 1;
+    const auto* ok = reply.get("ok");
+    return ok && ok->is(mcp::Json::Kind::Boolean) && ok->boolean ? 0 : 1;
 }
 }  // namespace memk::ipc

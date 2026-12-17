@@ -106,7 +106,7 @@ The build:
    one `classes.dex` via `d8`, `zipalign`, and retained-key signing requesting APK signature
    schemes v2/v3. It verifies the signature for the supported API range and checks package
    `com.memoryksu.companion` and matching version/code with `aapt2`. No Gradle is used.
-4. Recreates `dist/`, stages module files/binary/APK/WebUI/samples/licenses in
+4. Recreates `dist/`, stages module files/binary/APK/WebUI/samples/licenses/docs in
    `build/stage/`, then packs sorted entries with fixed timestamps and LF-normalized text.
 5. Runs `verify.sh`, `tools/test_module_zip.py` and `node --test tools/test_webui.mjs`.
 
@@ -256,6 +256,33 @@ transport. Treat access as root administration of that test device; keep it priv
 stop it when done. It is not packaged and is not a production bridge fallback. A browser
 harness does not replace checking the actual KernelSU WebView/Android overlay. See
 [ADB documentation](https://developer.android.com/tools/adb).
+
+### Phase 2 focused checks (M7/M8)
+
+After building the intended sources, use `tools/test_m7.py` for signatures, wildcard/chunk
+boundaries, export round trips, typed-value bounds, pointer hops, `/proc` region-filter
+ground truth, watched changes, cancellation and unlimited revocation. Build its controlled
+non-root target `tools/test_m7_fixture.cpp` with the same NDK/API31 arm64 compiler and pass
+the resulting binary through `--fixture`. `tools/test_m7_runtime.cpp` exercises production
+runtime policy with controlled monotonic timestamps, including the exact 120-second
+boundary; it does not pretend to measure real-device scheduler latency.
+
+Unlike the older M2 helper, M7 refuses script-ID/helper-directory collisions and cleans up
+only its own scripts and fixture. It still changes the live daemon's administrative state
+and appends audit records: use only with the device owner's supervision and grant no
+unrelated app access. Do not run M2's store-corruption tests against a valued installation.
+
+`tools/mcp_probe --url <numeric-Wi-Fi-URL>` tests the real HTTP listener without modifying
+scripts, grants or target RAM. It prompts for the token without echo, or reads
+`MEMK_MCP_TOKEN`; do not put a token in a URL or command argument. It covers both current
+per-request MCP and legacy initialization, rejected authentication/Origin/Host, malformed
+JSON, metadata mismatches and framing limits. `--slow-clients` additionally tests bounded
+slow-header/body handling. Token rotation, explicit disable and real Android NSD discovery
+need supervised lifecycle/UI checks. See [MCP](MCP.md) and the companion
+[platform references](../frontend/README.md).
+
+The build checks sources and packaging; it does not run device tests, restart Android,
+or change global security policy.
 
 ### Read-only lifecycle observation (M5)
 

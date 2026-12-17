@@ -16,6 +16,8 @@
 | Android overlay companion | `frontend/` | M4 | separately approved overlay app; public SDK, no injection |
 | Zygote soft-reboot resilience | detached daemon, companion service/lifecycle receiver | M5 | Android-managed recovery with an explicit manual fallback; verify with before/after observer |
 | Authoring reference and runnable samples | `docs/`, `scripts/samples/` | M6 | categorized API, approval workflow, build/safety guides and least-privilege examples |
+| Lua expansion and runtime policy | `jni/pattern`, `jni/watch`, Lua host/bindings | M7 | typed memory, signatures, checked pointer chains, worker-owned polling and granted-only unlimited runtime |
+| Native MCP and explicit agent review | `jni/mcp`, scheduler, both UIs | M8 | opt-in authenticated Wi-Fi listener; revision-pinned review; same memory permission engine |
 
 ## Module layout
 
@@ -34,7 +36,7 @@ uninstall.sh       stops the daemon; removes the companion through Package Manag
 bin/memk-sud       arm64 PIE executable: the whole native back-end
 ```
 
-The module includes `webroot/`, samples, the Lua license and `companion/companion.apk`.
+The module includes `webroot/`, samples, read-only `docs/`, the Lua license and `companion/companion.apk`.
 The verifier rejects APKs at any other path, multiple dex files and native APK libraries.
 `build.sh` verifies the APK's signature, package identity and matching module version.
 The module ships no `system/` directory and requires no mounts or metamodule.
@@ -136,6 +138,22 @@ Each connection carries one request and one response:
 - Control commands are serialized, VMs run concurrently, store checks are mutex-protected.
 
 The WebUI bridge invokes the CLI as root. The daemon treats each request as data.
+
+MCP is a separate, untrusted network entry point, not an argv-to-root-command bridge.
+The HTTP dispatcher exposes only published MCP methods and tool schemas. Scheduler
+administration and MCP calls serialize installed-code/grant changes; VM workers remain
+independent. At shutdown the listener and transport worker stop before the scheduler joins
+VMs, so no handler can retain a destroyed manager. Pairing is RAM-only and always OFF after
+a daemon restart. See [MCP](MCP.md) for wire versions, pairing and review semantics.
+
+Runtime deadlines use `steady_clock`: `runtime_seconds` is an integer 1..3600, default 30.
+`time-unlimited` removes the deadline only while the live permission engine allows it.
+Revocation reinstates the original deadline, not a new budget. Lua instruction hooks and
+bounded native checkpoints enforce cancellation; OS scheduling/syscalls prevent a hard
+real-time promise of execution ending at an exact wall-clock instant. Watches run on their
+VM's owning worker and retain the same cancellation/permission checks. Signature/typed/
+pointer-chain operations share a permission-checked session with MCP and pinned WAL writes.
+
 
 Primary IPC contracts: [unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html),
 [socket(2)](https://man7.org/linux/man-pages/man2/socket.2.html),

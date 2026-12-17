@@ -17,9 +17,10 @@ A native KernelSU module with a WebUI and optional floating controls — no targ
 ## What it does
 
 - **Inspect and edit RAM without pausing the target.** A C++ daemon uses `process_vm_readv` / `process_vm_writev` or `/proc/<pid>/mem`; no `ptrace` attach.
-- **Run sandboxed Lua 5.4 scripts.** Discover processes, inspect mappings, read/write bytes, scan patterns, and watch values. No host-side client is needed for normal use.
+- **Run sandboxed Lua 5.4 scripts.** Typed memory, wildcard signature scans/exports, checked pointer chains, filtered regions and polling watches; per-script runtime budgets with explicit unlimited grants.
 - **Approve exactly what each script needs.** Per-package read/write grants, plus separate logging, overlay and sandbox-file capabilities. The daemon checks every protected call; no grant means no access.
-- **Manage everything in KernelSU.** Home, Scripts, Console and History tabs cover installation, permission review, execution and write-ahead audit records.
+- **Manage everything in KernelSU.** Home, Scripts, Console, History and Settings cover installation, explicit review, execution, audit and optional MCP pairing.
+- **Connect an AI agent on trusted Wi-Fi.** Native authenticated MCP, OFF by default, with mandatory user review for every submitted script/update and separate `mcp-run` permission. Memory tools use the same permission engine.
 - **Keep controls on screen.** An optional, separately installed companion provides a draggable floating button, run/stop controls, grant badges and live console output. It never accesses target memory itself.
 - **Recover opted-in floating controls after framework restarts.** Android lifecycle recovery depends on permissions and OEM policy. Explicit Stop disables recovery; scripts are never automatically replayed.
 
@@ -59,6 +60,8 @@ Permissioned does not mean harmless: an approved write can corrupt the target pr
 |---|---|
 | [Lua API](docs/Lua-API.md) | Categorized signatures, return values, examples, limits and permissions |
 | [Permissions](docs/Permissions.md) | Manifests, first script, approvals, revocation and least privilege |
+| [Signature syntax](docs/Signature-Syntax.md) | Hex values, byte wildcards, scan limits and offset/signature exports |
+| [MCP](docs/MCP.md) | Wi-Fi pairing, agent tools, explicit review and protocol compatibility |
 | [Build and install](docs/Build.md) | Toolchain, retained signing identity, installation and focused checks |
 | [Architecture](docs/Architecture.md) | Daemon, IPC, companion design and platform references |
 | [Safety](docs/Safety.md) | Storage allowlist, boot-chain policy, recovery and uninstall |

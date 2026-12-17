@@ -11,6 +11,7 @@
 #include "host.h"
 #include "manifest.h"
 #include "perms/engine.h"
+#include "mcp/json.h"
 namespace memk::script {
 constexpr const char* kScriptsDir = "/data/adb/memoryksu/scripts";
 struct Reply { bool ok; std::string json; };
@@ -22,6 +23,9 @@ public:
     bool init(std::string& error);
     Reply command(const std::vector<std::string>& args);
     void shutdown();
+    mcp::Json mcpCall(std::string_view method, const mcp::Json& params, const std::function<bool()>& authorized);
+    bool auditMcp(std::string_view event, std::string_view detail, std::string& error);
+    void setDocsDirectory(std::string directory);
 private:
     struct Run {
         std::atomic_bool stop{false};
@@ -34,7 +38,22 @@ private:
         std::string id;
         std::string error;
     };
-    struct Entry { Manifest manifest; std::string source; std::shared_ptr<Run> run; std::string revision; };
+    struct Entry { Manifest manifest; std::string source; std::shared_ptr<Run> run; std::string revision, contentHash; };
+    struct Review {
+        std::string id, revision, kind, name, bundle, baseHash;
+        Manifest manifest;
+    };
+    bool loadReviews(std::string& error);
+    bool saveReviews(std::string& error);
+    mcp::Json reviewsJson();
+    Reply reviewCommand(const std::vector<std::string>& args);
+    bool pendingScript(const std::string& name) const;
+    bool requestMemory(const std::string& package, unsigned bits, std::string& error);
+    mcp::Json callTool(const std::string& name, const mcp::Json& args, const std::function<bool()>& authorized);
+    mcp::Json docsTool(const std::string& name, const mcp::Json& args);
+    std::mutex managerMutex_;
+    std::map<std::string, Review> reviews_;
+    std::string docsDirectory_;
     struct Upload {
         std::string token, bytes;
         size_t total = 0;
