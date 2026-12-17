@@ -9,7 +9,7 @@ MemoryKSU/
 ├── LICENSE                    # MemoryKSU MIT license; packaged as licenses/MemoryKSU.txt
 ├── AGENTS.md                  # Binding ruleset (bootloader safety, permissions, standards)
 ├── PROJECT.md                 # This project's full description & spec
-├── PROMPT.md                  # Oh My Pi kickoff prompt (this file set's entry point)
+├── PROMPT_PHASE1.md            # Phase 1 kickoff prompt retained by the maintainer
 ├── REPO_LAYOUT.md             # This file — the map of the repo
 ├── .gitattributes            # LF everywhere in the working tree (KernelSU scripts must be LF-only)
 ├── .gitignore                # build/ and dist/ are never committed (sources only)
@@ -195,6 +195,7 @@ are stored in the companion package.
 The following source files extend the tree above:
 
 - `jni/pattern/memory_api.cpp/.h` — permission-checked scan/export session shared by Lua and MCP.
+- `jni/mcp/` — native LAN MCP server: `auth`, `http`, `json`, `jsonrpc`, and `tools` source/header pairs.
 - `webroot/assets/reviews.js` — revision-pinned explicit user review dialogs.
 - `frontend/src/com/memoryksu/companion/McpDiscovery.java` — public Wi-Fi NSD registration.
 
