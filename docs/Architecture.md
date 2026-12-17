@@ -1,6 +1,6 @@
 # Architecture — MemoryKSU
 
-> Version 0.6.0 documents the shipped Lua API and includes permission-scoped reference scripts.
+> Version 0.8.0 includes the expanded Lua API, permission-scoped reference scripts and reviewed LAN MCP tools.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components

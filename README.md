@@ -8,7 +8,7 @@ A native KernelSU module with a WebUI and optional floating controls — no targ
 
 [Download](https://github.com/tea-debug-rgb/MemoryKSU/releases) · [Getting started](docs/Build.md#installing-on-a-device) · [Lua API](docs/Lua-API.md) · [Permissions](docs/Permissions.md) · [Safety](docs/Safety.md)
 
-**Tea-rgb & OMP Codex** · MIT · v0.6.0
+**Tea-rgb & OMP Codex** · MIT · v0.8.0
 
 </div>
 
@@ -38,7 +38,7 @@ A native KernelSU module with a WebUI and optional floating controls — no targ
 
 ## Get started
 
-1. Download `memoryksu-0.6.0.zip` from [Releases](https://github.com/tea-debug-rgb/MemoryKSU/releases) and check the published SHA-256 digest. GitHub's generated **Source code** archives are not installable modules.
+1. Download `memoryksu-0.8.0.zip` from [Releases](https://github.com/tea-debug-rgb/MemoryKSU/releases) and check the published SHA-256 digest. GitHub's generated **Source code** archives are not installable modules.
 2. Install the module ZIP through **KernelSU Manager → Modules**. MemoryKSU does not initiate a reboot. If KernelSU stages the update instead of hot-installing it, follow the manager's status; see [installation details](docs/Build.md#install-the-module-then-explicitly-install-the-companion).
 3. Open the module's **WebUI**. Check daemon health on Home, then install the bundled **Hello** sample under Scripts.
 4. Review its source and requested permissions, approve **logs**, enable the script, and press **Run**. View the result in Console. Installing or enabling a script alone does not execute it.
@@ -71,7 +71,7 @@ Permissioned does not mean harmless: an approved write can corrupt the target pr
 
 The single entry point is `bash build.sh`. It requires Android SDK platform 36, Build Tools 36.0.0, NDK r30+, JDK 17+, Node.js 22+, Python 3.8+, Bash 4+, and your own retained companion signing identity. Configure paths and private signing files as described in [Build](docs/Build.md); no private key or signed artifact is stored in Git.
 
-The default build compiles the daemon and companion, signs the APK, packages the module ZIP, and runs package/safety gates and focused host regressions. Output: `dist/memoryksu-0.6.0.zip`. Build from committed sources for a clean build ID; `-dirty` deliberately identifies uncommitted tracked changes.
+The default build compiles the daemon and companion, signs the APK, packages the module ZIP, and runs package/safety gates and focused host regressions. Output: `dist/memoryksu-0.8.0.zip`. Build from committed sources for a clean build ID; `-dirty` deliberately identifies uncommitted tracked changes.
 
 ## Contributing and reporting issues
 
