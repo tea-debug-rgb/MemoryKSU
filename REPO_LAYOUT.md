@@ -199,6 +199,9 @@ The following source files extend the tree above:
 - `webroot/assets/reviews.js` — revision-pinned explicit user review dialogs.
 - `frontend/src/com/memoryksu/companion/McpDiscovery.java` — public Wi-Fi NSD registration.
 
+Release source snapshots retain `PROMPT.md` as the original kickoff prompt. Phase 2
+references include `docs/Signature-Syntax.md` and `docs/MCP.md`.
+
 Packaged `docs/` contains the repository's Markdown references for the read-only MCP
 documentation tools. It is not a writable script directory.
 
