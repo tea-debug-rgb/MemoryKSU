@@ -15,8 +15,8 @@
 namespace memk::script {
 constexpr const char* kScriptsDir = "/data/adb/memoryksu/scripts";
 struct Reply { bool ok; std::string json; };
-// One instance owned by the daemon. Only the server thread mutates installed bundles and
-// grants. Each running script has an independent VM/thread, not access to this manager.
+// One instance owned by the daemon. IPC and MCP serialize installed bundles, reviews and
+// grant administration. Memory operations and VMs use independently checked live grants.
 class Scheduler {
 public:
     ~Scheduler();
@@ -73,7 +73,7 @@ private:
     void stop(Entry& entry);
     std::string describe(const std::string& name, const Entry& entry, bool console = true);
     // Lock order: overlayMutex_ -> Store mutex. Never join workers while holding it.
-    // Only the server touches entries_; workers capture their immutable revision.
+    // entries_ requires managerMutex_; VM workers capture their immutable revision.
     std::mutex overlayMutex_;
     std::deque<OverlayEvent> overlayEvents_;
     std::string overlayToken_;

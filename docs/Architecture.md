@@ -141,8 +141,14 @@ The WebUI bridge invokes the CLI as root. The daemon treats each request as data
 
 MCP is a separate, untrusted network entry point, not an argv-to-root-command bridge.
 The HTTP dispatcher exposes only published MCP methods and tool schemas. Scheduler
-administration and MCP calls serialize installed-code/grant changes; VM workers remain
-independent. At shutdown the listener and transport worker stop before the scheduler joins
+administration and MCP calls serialize installed-code/grant/review changes, not memory
+execution. MCP memory operations release the manager lock after permission-review
+preparation; their owned manifest and live, mutex-protected permission checks remain in
+effect throughout target access. WebUI refresh, companion lease polling and local
+revocation can therefore proceed during a scan or blocked target syscall. Documentation
+tools snapshot the configured read-only directory before reading/searching it. Neither
+initial MCP admission checks nor MCP audit/result handling hold the manager lock.
+VM workers remain independent. At shutdown the listener and transport worker stop before the scheduler joins
 VMs, so no handler can retain a destroyed manager. Pairing is RAM-only and always OFF after
 a daemon restart. See [MCP](MCP.md) for wire versions, pairing and review semantics.
 

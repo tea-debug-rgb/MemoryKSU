@@ -268,7 +268,7 @@ bool Scheduler::requestMemory(const std::string& package,unsigned bits,std::stri
     error="permission denied: user memory review required; request was not executed";return false;
 }
 Json Scheduler::mcpCall(std::string_view method,const Json& params,const std::function<bool()>& authorized){
-    std::lock_guard<std::mutex> lock(managerMutex_);std::string error;
+    std::string error;
     if(!authorized||!authorized())return errorResult("MCP enabled period expired; pair again");
     if(method=="tools/list"){
         if(!keys(params,{"_meta","cursor"})||params.get("cursor"))throw std::invalid_argument("unsupported tool-list parameters or cursor");
@@ -292,6 +292,9 @@ Json Scheduler::callTool(const std::string& name,const Json& args,const std::fun
     std::string error;
     if(!authorized||!authorized())return errorResult("MCP enabled period expired; pair again");
     if(name=="api_docs"||name=="docs_search")return docsTool(name,args);
+    std::unique_lock<std::mutex> manager(managerMutex_);
+    // Recheck admission after waiting for administrative state, including token rotation.
+    if(!authorized())return errorResult("MCP enabled period expired; pair again");
     if(name=="script_install"){
         const auto* manifestText=stringField(args,"manifest");const auto* source=stringField(args,"source");
         if(!keys(args,{"manifest","source"})||!manifestText||!source||manifestText->size()>65536||source->size()>(1u<<20))return errorResult("manifest and source strings exceed bounds or are missing");
@@ -390,6 +393,10 @@ Json Scheduler::callTool(const std::string& name,const Json& args,const std::fun
     perms::Engine engine("mcp-agent",std::move(manifest),store_);
     if(!engine.allows(write?perms::Capability::Write:perms::Capability::Read,*package)&&
         !requestMemory(*package,write?2u:1u,error))return errorResult(error);
+    // Only review/grant administration needs the manager. Target syscalls and scans can
+    // outlast IPC timeouts and overlay leases; never hold up either UI behind them.
+    // Engine owns its manifest and checks the independently synchronized live Store.
+    manager.unlock();
     ProcessInfo info;
     if(!identifyProcess(static_cast<pid_t>(pid),info,error))return errorResult(error);
     if(info.uid==0||info.package!=*package)return errorResult("target has no matching non-root verified package identity");
@@ -582,7 +589,12 @@ Json Scheduler::docsTool(const std::string& name,const Json& args){
         if((category&&(category->empty()||category->size()>128||category->find('/')!=std::string::npos||category->find('\\')!=std::string::npos||category->find("..")!=std::string::npos))||
             (function&&(function->empty()||function->size()>128)))return errorResult("invalid documentation selector");
     }else if(!keys(args,{"query"})||!query||query->empty()||query->size()>128)return errorResult("query must be 1..128 bytes");
-    std::string error;Fd directory(openDocs(docsDirectory_,error));if(directory.get()<0)return errorResult(error);
+    std::string docsDirectory;
+    {
+        std::lock_guard<std::mutex> manager(managerMutex_);
+        docsDirectory=docsDirectory_;
+    }
+    std::string error;Fd directory(openDocs(docsDirectory,error));if(directory.get()<0)return errorResult(error);
     if(name=="api_docs"){
         std::string text;if(!readDoc(directory.get(),"Lua-API.md",text,error))return errorResult(error);
         const auto headings=docHeadings(text);return apiSection(text,headings,category,function);

@@ -272,6 +272,17 @@ only its own scripts and fixture. It still changes the live daemon's administrat
 and appends audit records: use only with the device owner's supervision and grant no
 unrelated app access. Do not run M2's store-corruption tests against a valued installation.
 
+For the MCP/UI concurrency regression, build `tools/test_m8_admission.cpp` against the
+daemon's native objects (excluding `daemon/main.cpp`) and run it: stalled/revoked MCP
+admission must not block script-list, review or overlay lease requests. It uses no device
+store or target RAM. On a supervised device with MCP enabled, run `tools/test_m8.py` with
+its normal connection arguments plus `--ipc-fixture <built-test_m7_fixture>`. This mode
+requires no pre-existing Shell MCP grant/review, requests temporary Shell read/write
+permission for the controlled fixture, and pauses for explicit approval in the normal
+review UI. It then verifies all four memory tools alongside concurrent UI refresh
+commands, and removes only its own fixture, pending review and temporary Shell grant.
+Keep the actual WebUI and companion open to observe both surfaces during the check.
+
 `tools/mcp_probe --url <numeric-Wi-Fi-URL>` tests the real HTTP listener without modifying
 scripts, grants or target RAM. It prompts for the token without echo, or reads
 `MEMK_MCP_TOKEN`; do not put a token in a URL or command argument. It covers both current

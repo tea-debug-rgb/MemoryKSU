@@ -3,16 +3,21 @@
 
 Run only after installing the integrated build and enabling MCP on Wi-Fi:
   MEMORYKSU_MCP_TOKEN=... python tools/test_m8.py --adb adb --serial SERIAL --url http://WIFI_IP:PORT/mcp
-Uses a unique, no-memory-access test script and nonexistent package; never accesses target RAM.
-Root approval calls are deliberate test actions, not MCP approval functionality. Cleanup
-removes only this invocation's script and reviews. Does not change server settings.
+Default mode uses a unique, no-memory-access script and nonexistent package, never target RAM.
+Optional --ipc-fixture tests read/write/scan/export only on a controlled non-root fixture
+after explicit temporary permission approval in the normal UI, then removes that grant.
+Root approval calls in default mode are deliberate test actions, not MCP approval
+functionality. Cleanup removes only this invocation's artifacts. Server settings stay unchanged.
 """
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
 import shlex
 import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -80,18 +85,126 @@ class Client:
         return json.loads(result["content"][0]["text"])
 
 
+def ipc_liveness(client, fixture_path):
+    """Controlled RAM round trips with real concurrent UI administrative requests."""
+    unique = uuid.uuid4().hex[:16]
+    directory = "/data/local/tmp/memoryksu/m8-ipc-" + unique
+    package = "com.android.shell"
+    fixture = None
+    own_reviews = {}
+    ready = False
+
+    def shell(command):
+        return subprocess.run([client.args.adb, "-s", client.args.serial, "shell", command],
+                              capture_output=True, text=True, timeout=15, check=True).stdout.strip()
+
+    def control_loop(stop, started):
+        count = 0
+        longest = 0
+        while not stop.is_set():
+            began = time.monotonic()
+            for operation in ("list", "reviews", "info"):
+                client.root(operation)
+            longest = max(longest, time.monotonic() - began)
+            count += 1
+            started.set()
+        return count, longest
+
+    grants = client.root("show", "mcp-agent")
+    require(not any(t["package"] == package for t in grants["targets"]),
+            "refusing to alter an existing Shell memory grant")
+    require(not any(any(t["package"] == package for t in r["targets"])
+                    for r in client.root("reviews")), "refusing existing Shell review")
+    try:
+        # mkdir without -p makes the unique invocation directory collision-safe.
+        shell("mkdir -p /data/local/tmp/memoryksu && mkdir " + shlex.quote(directory))
+        ready = True
+        subprocess.run([client.args.adb, "-s", client.args.serial, "push",
+                        fixture_path, directory + "/com.android.shell-fixture"],
+                       capture_output=True, timeout=15, check=True)
+        shell("chmod 0755 " + shlex.quote(directory + "/com.android.shell-fixture"))
+        fixture = subprocess.Popen([client.args.adb, "-s", client.args.serial, "shell", "-T",
+                                    directory + "/com.android.shell-fixture"],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, bufsize=1)
+        fields = fixture.stdout.readline().strip().split()
+        require(len(fields) == 3, "controlled non-root fixture failed to initialize")
+        pid, address, size = int(fields[0]), int(fields[1], 16), int(fields[2])
+        common = {"package": package, "pid": pid}
+        client.call("mem_read", {**common, "address": hex(address), "length": 1}, error=True)
+        client.call("mem_write", {**common, "address": hex(address + 1040), "data": "31D40000"}, error=True)
+        review = next(r for r in client.root("reviews")
+                      if r["kind"] == "memory" and any(t["package"] == package for t in r["targets"]))
+        own_reviews[review["id"]] = review["revision"]
+        print("Review the temporary com.android.shell read/write request in the normal UI.", flush=True)
+        input("After explicit approval, press Enter to test only the controlled fixture: ")
+        grants = client.root("show", "mcp-agent")
+        require(grants["enabled"] and any(t["package"] == package and t["granted"] == 3
+                                         for t in grants["targets"]), "fixture grant was not approved")
+        stop, started = threading.Event(), threading.Event()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            controls = pool.submit(control_loop, stop, started)
+            try:
+                require(started.wait(5), "UI controls failed before memory testing")
+                # Each memory tool is called repeatedly while the real IPC client refreshes.
+                for _ in range(3):
+                    read = client.call("mem_read", {**common, "address": hex(address), "length": 16})
+                    require(read["data"] == "41" * 16, "read did not return fixture RAM")
+                    client.call("mem_write", {**common, "address": hex(address + 1040), "data": "31D40000"})
+                    fixture.stdin.write("v")
+                    fixture.stdin.flush()
+                    require(fixture.stdout.readline().strip() == "54321", "fixture did not observe the write")
+                    scan = client.call("mem_scan", {**common, "pattern": "DE AD BE ? ? ? ? E0 00 00",
+                        "opts": {"start": hex(address), "end": hex(address + size),
+                                 "max_bytes": size, "max_results": 16}})
+                    require(hex(address + 65534).lower() in [hit.lower() for hit in scan["addresses"]],
+                            "scan missed the fixture's cross-chunk signature")
+                    signature = client.call("mem_export", {**common, "address": hex(address + 65534), "length": 10})
+                    require(signature["signature"] == "DE AD BE 12 34 56 78 E0 00 00",
+                            "signature export did not match fixture RAM")
+            finally:
+                stop.set()
+            count, longest = controls.result(timeout=15)
+        require(count >= 1, "no concurrent UI IPC cycle completed")
+        print(f"PASS all four MCP memory tools; {count} concurrent UI IPC cycles, "
+              f"longest {longest:.3f}s", flush=True)
+    finally:
+        if fixture is not None:
+            if fixture.poll() is None:
+                try:
+                    fixture.stdin.write("q")
+                    fixture.stdin.flush()
+                    fixture.communicate(timeout=5)
+                except (BrokenPipeError, subprocess.TimeoutExpired):
+                    fixture.kill()
+                    fixture.communicate(timeout=5)
+        for review in client.root("reviews"):
+            if own_reviews.get(review["id"]) == review["revision"]:
+                client.root("review-reject", review["id"], review["revision"])
+        # Remove only this invocation's previously absent test permission bits.
+        if ready:
+            client.root("revoke", "mcp-agent", package, "read")
+            client.root("revoke", "mcp-agent", package, "write")
+            shell("rm -f " + shlex.quote(directory + "/com.android.shell-fixture")
+                  + " && rmdir " + shlex.quote(directory))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--adb", default="adb")
     parser.add_argument("--serial", required=True)
     parser.add_argument("--url", required=True)
     parser.add_argument("--token-env", default="MEMORYKSU_MCP_TOKEN")
+    parser.add_argument("--ipc-fixture", help="Run only UI IPC/memory liveness checks using a built test_m7_fixture")
     args = parser.parse_args()
     require(args.url.startswith("http://") and args.url.endswith("/mcp"), "use the opt-in LAN /mcp URL")
     client = Client(args)
     client.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                               "clientInfo": {"name": "memoryksu-m8-edges", "version": "1"}})
     client.initialized()
+    if args.ipc_fixture:
+        ipc_liveness(client, args.ipc_fixture)
+        return
     unique = uuid.uuid4().hex[:16]
     name = "m8-review-" + unique
     package = "com.memoryksu.m8" + unique
