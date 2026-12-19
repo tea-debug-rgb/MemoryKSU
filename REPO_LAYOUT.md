@@ -84,10 +84,12 @@ MemoryKSU/
 │   │   └── values/colors.xml                  # companion mint/dark icon palette
 │   ├── src/com/memoryksu/companion/
 │   │   ├── MainActivity.java   # explicit Android special-access and root setup
+│   │   ├── CompanionStyle.java # shared dark/mint native palette and controls
+│   │   ├── OverlayGeometry.java # RAM-only reversible bubble/panel fitting and docking
 │   │   ├── OverlayLifecycle.java # one private user-enabled lifecycle boolean; fail-closed Stop
 │   │   ├── RecoveryReceiver.java # protected boot/package-update recovery; never starts scripts
 │   │   ├── OverlayService.java # user-started overlay, daemon lease and UI output
-│   │   ├── MiniMenuView.java   # draggable button, toggles, grant badges and console
+│   │   ├── MiniMenuView.java   # stable Scripts/Console/Reviews tabs, messages and resize controls
 │   │   └── RootClient.java     # bounded shell-quoted administration through approved su
 │   ├── build.sh                # SDK-only one-dex APK build called by root build.sh
 │   └── README.md               # setup and platform references
@@ -121,6 +123,7 @@ MemoryKSU/
 └── tools/                      # dev helpers (adb smoke tests, zygote soft-reboot test script)
     ├── module_zip.py           # deterministic zip packer + post-build checks (build.sh / verify.sh)
     ├── test_module_zip.py      # self-test: the post-build checks must reject broken modules
+    ├── CompanionGeometryTest.java # host assertions on actual overlay geometry outputs
     ├── test_m2.py              # device-scoped Lua/permissions/IO/lifecycle regression checks
     ├── m2_fixture.cpp          # non-root controlled memory target for M2 device tests
     ├── test_m3.py              # imports, stale approvals, console cursors and durable history

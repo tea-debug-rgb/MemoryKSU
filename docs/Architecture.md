@@ -1,6 +1,6 @@
 # Architecture — MemoryKSU
 
-> Version 0.8.0 includes the expanded Lua API, permission-scoped reference scripts and reviewed LAN MCP tools.
+> Version 0.9.0 adds redesigned companion setup and resizable Scripts / Console / Reviews tabs, with dockable floating controls, stable console scrolling and fixed review decisions.
 > Binding rules live in `AGENTS.md`, the product specification in `PROJECT.md`.
 
 ## Components
@@ -468,7 +468,7 @@ is optional for the foreground service. The companion holds at most 64 display e
 eight rotating notifications (60-second expiry). A later grant change cannot retract events
 already drained into the companion; overlay revocation purges daemon-queued events.
 Daemon unavailability, root
-denial/revocation or lost Android overlay access stops the service and removes its window.
+denial/revocation or lost Android overlay access stops the service and removes both windows.
 Stop closes the session best effort; a killed app leaves only the bounded expiring lease.
 Module disable stops the daemon; the app notices on its next bounded poll. Uninstall
 force-stops/removes only this primary-user package through Package Manager, without `-k`.
@@ -528,6 +528,10 @@ does not initiate any framework/device restart.
 | Service lifecycle, `startForegroundService`, `startForeground`, `stopForeground`, `stopSelf` | [Service](https://developer.android.com/reference/android/app/Service), [specialUse foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use) |
 | Notification, channel, manager, immutable PendingIntent | [Notification](https://developer.android.com/reference/android/app/Notification), [NotificationChannel](https://developer.android.com/reference/android/app/NotificationChannel), [NotificationManager](https://developer.android.com/reference/android/app/NotificationManager), [PendingIntent](https://developer.android.com/reference/android/app/PendingIntent) |
 | Views/layouts, touch/drag gestures, insets, shape drawing | [View](https://developer.android.com/reference/android/view/View), [MotionEvent](https://developer.android.com/reference/android/view/MotionEvent), [widgets](https://developer.android.com/reference/android/widget/package-summary), [GradientDrawable](https://developer.android.com/reference/android/graphics/drawable/GradientDrawable), [edge-to-edge](https://developer.android.com/develop/ui/views/layout/edge-to-edge) |
+| Script state switch tint | [Switch.setThumbTintList](https://developer.android.com/reference/android/widget/Switch#setThumbTintList(android.content.res.ColorStateList)), [Switch.setTrackTintList](https://developer.android.com/reference/android/widget/Switch#setTrackTintList(android.content.res.ColorStateList)) |
+| Script selector and adapter | [Spinner](https://developer.android.com/reference/android/widget/Spinner), [ArrayAdapter](https://developer.android.com/reference/android/widget/ArrayAdapter), [AdapterView.OnItemSelectedListener](https://developer.android.com/reference/android/widget/AdapterView.OnItemSelectedListener) |
+| Independent console/review scrolling, layout anchoring and selectable text | [ScrollView](https://developer.android.com/reference/android/widget/ScrollView), [setSmoothScrollingEnabled](https://developer.android.com/reference/android/widget/ScrollView#setSmoothScrollingEnabled(boolean)), [TextView](https://developer.android.com/reference/android/widget/TextView#setTextIsSelectable(boolean)) |
+| Accessible resize actions and dispatch | [AccessibilityAction](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction), [View.AccessibilityDelegate](https://developer.android.com/reference/android/view/View.AccessibilityDelegate) |
 | Handler/Looper and configuration changes | [Handler](https://developer.android.com/reference/android/os/Handler), [Looper](https://developer.android.com/reference/android/os/Looper), [Configuration](https://developer.android.com/reference/android/content/res/Configuration) |
 | Application-derived window context, primary display, monotonic heartbeat | [Context.createWindowContext](https://developer.android.com/reference/android/content/Context#createWindowContext(android.view.Display,int,android.os.Bundle)), [DisplayManager](https://developer.android.com/reference/android/hardware/display/DisplayManager), [SystemClock](https://developer.android.com/reference/android/os/SystemClock) |
 | ProcessBuilder, Process timeouts/destruction, bounded input reading | [ProcessBuilder](https://developer.android.com/reference/java/lang/ProcessBuilder), [Process](https://developer.android.com/reference/java/lang/Process), [InputStream](https://developer.android.com/reference/java/io/InputStream), [concurrency](https://developer.android.com/reference/java/util/concurrent/package-summary) |

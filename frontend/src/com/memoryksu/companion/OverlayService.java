@@ -60,7 +60,9 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     private WindowManager windowManager;
     private Context overlayContext;
     private MiniMenuView menu;
-    private WindowManager.LayoutParams layout;
+    private WindowManager.LayoutParams bubbleLayout;
+    private WindowManager.LayoutParams contentLayout;
+    private final OverlayGeometry geometry = new OverlayGeometry();
     private volatile boolean stopping;
     private volatile boolean expanded;
     private volatile long lastLeasePoll;
@@ -69,7 +71,9 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     private boolean foreground;
     private long lifecycleGeneration;
     private volatile boolean terminalError;
-    private boolean attached;
+    private boolean bubbleAttached;
+    private boolean contentAttached;
+    private boolean boundsQueued;
     private boolean ready;
     private boolean refreshQueued;
     private int availableWidth;
@@ -78,9 +82,11 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     private JSONArray latestReviews = new JSONArray();
     private String selected = "";
     private String consoleText = "";
+    private String displayedRunId = "";
     private String consoleState = "Waiting for daemon.";
     private String connection = "Checking KernelSU root and daemon…";
     private String actionError = "";
+    private String actionNotice = "";
     private String refreshError = "";
     private String busyName = "";
     private final ArrayDeque<OverlayEvent> events = new ArrayDeque<>();
@@ -122,28 +128,21 @@ public final class OverlayService extends Service implements MiniMenuView.Action
             menu = new MiniMenuView(overlayContext, this);
             // Public overlay + inset fitting contract:
             // https://developer.android.com/reference/android/view/WindowManager.LayoutParams#TYPE_APPLICATION_OVERLAY
-            layout = new WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-                PixelFormat.TRANSLUCENT);
-            layout.gravity = Gravity.RIGHT | Gravity.BOTTOM;
-            layout.setTitle("MemoryKSU floating controls");
-            layout.setFitInsetsTypes(safeInsetTypes());
-            layout.setFitInsetsIgnoringVisibility(true);
-            layout.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
-            layout.x = dp(12);
-            layout.y = dp(100);
+            bubbleLayout = createLayout("MemoryKSU floating button");
+            contentLayout = createLayout("MemoryKSU floating controls");
             updateBounds();
             if (stopping) return;
-            // Construct views now, but attach no window before the root/daemon handshake.
-            menu.root.setOnApplyWindowInsetsListener((view, insets) -> {
-                main.post(() -> { if (!stopping) updateBounds(); });
-                return insets;
-            });
-            menu.root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                if (!stopping && (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop))
-                    clampPosition(false);
-            });
+            // Insets are fitted by WindowManager, not applied again as child padding.
+            // Neither window is attached until the authenticated session is ready.
+            for (View surface : new View[]{menu.bubble, menu.contentRoot}) {
+                surface.setOnApplyWindowInsetsListener((view, insets) -> {
+                    scheduleBounds();
+                    return insets;
+                });
+                surface.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) scheduleBounds();
+                });
+            }
             worker = Executors.newSingleThreadExecutor(task -> thread(task, "memoryksu-controls"));
             leaseWorker = Executors.newSingleThreadExecutor(task -> thread(task, "memoryksu-lease"));
             render();
@@ -202,24 +201,38 @@ public final class OverlayService extends Service implements MiniMenuView.Action
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        if (!stopping && menu != null) main.post(this::updateBounds);
+        scheduleBounds();
     }
 
-    @Override public void onSelect(String name) {
-        if (stopping || !RootClient.validName(name) || name.equals(requestedSelection)) return;
-        requestedSelection = name;
-        selectionVersion.incrementAndGet();
-        selected = name;
-        consoleText = "";
-        consoleState = "Loading selected script…";
+    @Override public void onSelect(String name) { selectConsole(name, true); }
+
+    private void selectConsole(String name, boolean refresh) {
+        if (stopping || !RootClient.validName(name)) return;
+        if (!name.equals(requestedSelection)) {
+            requestedSelection = name;
+            selectionVersion.incrementAndGet();
+            selected = name;
+            consoleText = "";
+            displayedRunId = "";
+            consoleState = "Loading selected script…";
+        }
+        menu.showConsole(); // Logs also opens Console for the already-selected script.
         render();
-        requestRefresh();
+        if (refresh) requestRefresh();
     }
 
     @Override public void onToggle(String name, boolean start) {
         if (stopping || !ready || !busyName.isEmpty() || !RootClient.validName(name)) return;
         busyName = name;
         actionError = ""; // Errors persist across polls, until the next explicit user action.
+        actionNotice = "";
+        if (start) {
+            long before = selectionVersion.get();
+            selectConsole(name, false);
+            // Reject old polls even on Run again for the current selection.
+            if (selectionVersion.get() == before) selectionVersion.incrementAndGet();
+            consoleState = "Starting…";
+        }
         render();
         worker.execute(() -> {
             try {
@@ -248,6 +261,10 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         if (stopping || !ready || !busyName.isEmpty()) return;
         busyName = "review";
         actionError = "";
+        actionNotice = "";
+        JSONObject currentReview = latestReviews.optJSONObject(0);
+        final boolean memoryReview = currentReview != null && id.equals(currentReview.optString("id")) &&
+            revision.equals(currentReview.optString("revision")) && "memory".equals(currentReview.optString("kind"));
         render();
         worker.execute(() -> {
             try {
@@ -255,8 +272,9 @@ public final class OverlayService extends Service implements MiniMenuView.Action
                 main.post(() -> {
                     if (stopping) return;
                     latestReviews = new JSONArray();
-                    actionError = approve
-                        ? "Selected requests approved. Script stays disabled; enable/run separately in WebUI Scripts."
+                    actionNotice = approve
+                        ? memoryReview ? "Selected memory requests approved. The failed operation was not replayed."
+                            : "Selected requests approved. Script stays disabled; enable/run separately in WebUI Scripts."
                         : "Submission rejected.";
                 });
             } catch (RootClient.RequestException failure) {
@@ -296,11 +314,34 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         main.post(refreshTick);
     }
 
-    @Override public void onDrag(int dx, int dy) {
-        if (stopping || !attached) return;
-        layout.x = clamp((long) layout.x - dx, Math.max(0, availableWidth - menu.root.getWidth()));
-        layout.y = clamp((long) layout.y - dy, Math.max(0, availableHeight - menu.root.getHeight()));
-        updateWindow();
+    @Override public void onPanelDrag(int dx, int dy) {
+        if (stopping || !ready) return;
+        geometry.dragPanel(dx, dy);
+        updateWindows();
+    }
+
+    @Override public void onBubbleDrag(int dx, int dy) {
+        if (stopping || !ready) return;
+        geometry.dragBubble(dx, dy);
+        updateWindows();
+    }
+
+    @Override public void onBubbleDragEnd(boolean cancelled) {
+        if (stopping || !ready) return;
+        geometry.finishBubbleDrag(cancelled);
+        updateWindows();
+    }
+
+    @Override public void onResize(int dw, int dh) {
+        if (stopping || !ready) return;
+        geometry.resizePanel(dw, dh);
+        updateWindows();
+    }
+
+    @Override public void onResetSize() {
+        if (stopping || !ready) return;
+        geometry.resetPanelSize();
+        updateWindows();
     }
 
     @Override public void onDismissMessage() {
@@ -343,9 +384,9 @@ public final class OverlayService extends Service implements MiniMenuView.Action
                                     throw new IOException("Overlay access was revoked during authentication");
                                 updateBounds();
                                 if (stopping) return;
-                                windowManager.addView(menu.root, layout);
-                                attached = true;
                                 ready = true;
+                                updateWindows();
+                                if (stopping) return;
                                 connection = "Connected · loading scripts…";
                                 setState("Overlay active · KernelSU root approved");
                                 // Already a foreground service: one lifecycle-only delivery
@@ -411,7 +452,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
     };
 
     private void requestRefresh() {
-        if (stopping || !ready || refreshQueued || worker == null || worker.isShutdown()) return;
+        if (stopping || !ready || !busyName.isEmpty() || refreshQueued || worker == null || worker.isShutdown()) return;
         refreshQueued = true;
         final long version = selectionVersion.get();
         final String requested = requestedSelection;
@@ -436,6 +477,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
                 String runState = "No scripts installed.";
                 if (!next.isEmpty()) runState = appendConsole(commands.console(next, cursor, runId));
                 final String text = console.toString();
+                final String displayRun = runId; // Snapshot worker-owned identity with its output.
                 final String state = runState;
                 main.post(() -> {
                     if (stopping || version != selectionVersion.get()) return;
@@ -444,6 +486,7 @@ public final class OverlayService extends Service implements MiniMenuView.Action
                     discovery.update(mcp);
                     selected = requestedSelection = next;
                     consoleText = text;
+                    displayedRunId = displayRun;
                     consoleState = state;
                     refreshError = "";
                     connection = "Connected · " + scripts.length() + " script(s)";
@@ -553,7 +596,8 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         if (!stopping && menu != null) {
             menu.renderReviews(latestReviews, ready && busyName.isEmpty());
             menu.render(latestScripts, selected, connection +
-                (discovery == null ? "" : "\n" + discovery.description()), consoleText, consoleState,
+                (actionNotice.isEmpty() ? "" : " · " + actionNotice) +
+                (discovery == null ? "" : "\n" + discovery.description()), consoleText, displayedRunId, consoleState,
                 actionError.isEmpty() ? refreshError : refreshError.isEmpty() ? actionError : actionError + "\n" + refreshError,
                 busyName, ready);
         }
@@ -638,39 +682,79 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         }
     }
 
+    private WindowManager.LayoutParams createLayout(String title) {
+        WindowManager.LayoutParams value = new WindowManager.LayoutParams(1, 1,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT);
+        value.gravity = Gravity.TOP | Gravity.LEFT;
+        value.setTitle(title);
+        value.setFitInsetsTypes(safeInsetTypes());
+        value.setFitInsetsIgnoringVisibility(true);
+        value.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
+        return value;
+    }
+
+    private final Runnable boundsUpdate = () -> {
+        boundsQueued = false;
+        updateBounds();
+    };
+
+    private void scheduleBounds() {
+        if (stopping || menu == null || boundsQueued) return;
+        boundsQueued = true;
+        main.post(boundsUpdate);
+    }
+
     private void updateBounds() {
         if (stopping || menu == null || windowManager == null) return;
         try {
-            // Window metrics include insets; subtract exactly the inset types fitted by this window.
+            // Subtract exactly the insets fitted by both windows, once. Coordinates below
+            // are relative to that fitted frame; there is no duplicate child inset padding.
             // https://developer.android.com/reference/android/view/WindowManager#getCurrentWindowMetrics()
             WindowMetrics metrics = windowManager.getCurrentWindowMetrics();
             Insets safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(safeInsetTypes());
             availableWidth = Math.max(1, metrics.getBounds().width() - safe.left - safe.right);
             availableHeight = Math.max(1, metrics.getBounds().height() - safe.top - safe.bottom);
-            menu.setViewport(availableWidth, availableHeight);
-            menu.root.measure(View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.AT_MOST),
-                View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.AT_MOST));
-            clampPosition(true);
+            geometry.setViewport(availableWidth, availableHeight, overlayContext.getResources().getDisplayMetrics().density);
+            int messageHeight = messageActive && !expanded
+                ? menu.messageHeight(Math.min(dp(320), availableWidth)) : 0;
+            geometry.setContent(expanded, messageActive, messageHeight);
+            updateWindows();
         } catch (RuntimeException failure) {
             failClosed("Android overlay geometry/window unavailable: " + safeMessage(failure));
         }
     }
 
-    private void clampPosition(boolean measured) {
-        if (stopping || menu == null) return;
-        int width = measured ? menu.root.getMeasuredWidth() : menu.root.getWidth();
-        int height = measured ? menu.root.getMeasuredHeight() : menu.root.getHeight();
-        int x = clamp(layout.x, Math.max(0, availableWidth - width));
-        int y = clamp(layout.y, Math.max(0, availableHeight - height));
-        if (layout.x == x && layout.y == y) return;
-        layout.x = x;
-        layout.y = y;
-        if (attached) updateWindow();
+    private void updateWindows() {
+        if (stopping || !ready || menu == null) return;
+        try {
+            boolean changed = applyRect(bubbleLayout, geometry.bubble);
+            if (!bubbleAttached) {
+                windowManager.addView(menu.bubble, bubbleLayout);
+                bubbleAttached = true;
+            } else if (changed) windowManager.updateViewLayout(menu.bubble, bubbleLayout);
+            if (geometry.contentVisible) {
+                menu.setContentSize(geometry.content.width, geometry.content.height);
+                changed = applyRect(contentLayout, geometry.content);
+                if (!contentAttached) {
+                    windowManager.addView(menu.contentRoot, contentLayout);
+                    contentAttached = true;
+                } else if (changed) windowManager.updateViewLayout(menu.contentRoot, contentLayout);
+            } else if (contentAttached) {
+                windowManager.removeView(menu.contentRoot);
+                contentAttached = false;
+            }
+        } catch (RuntimeException failure) {
+            failClosed("Android removed/refused an overlay window: " + safeMessage(failure));
+        }
     }
 
-    private void updateWindow() {
-        try { windowManager.updateViewLayout(menu.root, layout); }
-        catch (RuntimeException failure) { failClosed("Android removed/refused the overlay: " + safeMessage(failure)); }
+    private static boolean applyRect(WindowManager.LayoutParams layout, OverlayGeometry.Rect rect) {
+        if (layout.x == rect.left && layout.y == rect.top && layout.width == rect.width && layout.height == rect.height)
+            return false;
+        layout.x = rect.left; layout.y = rect.top; layout.width = rect.width; layout.height = rect.height;
+        return true;
     }
 
     private static int safeInsetTypes() {
@@ -716,10 +800,17 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         events.clear();
         pendingEventCount.set(0);
         // Window add/update/remove and every View change are exclusively on the main thread.
-        if (attached && menu != null) {
-            try { windowManager.removeView(menu.root); }
-            catch (RuntimeException ignored) { /* App-op revocation may already have removed it. */ }
-            attached = false;
+        if (menu != null && windowManager != null) {
+            // Attempt both independently, including a partially attached pair after add failure.
+            if (contentAttached || menu.contentRoot.getParent() != null) {
+                try { windowManager.removeView(menu.contentRoot); }
+                catch (RuntimeException ignored) { /* App-op revocation may already have removed it. */ }
+            }
+            if (bubbleAttached || menu.bubble.getParent() != null) {
+                try { windowManager.removeView(menu.bubble); }
+                catch (RuntimeException ignored) { /* Continue teardown even if the other remove failed. */ }
+            }
+            contentAttached = bubbleAttached = false;
         }
         menu = null;
         NotificationManager manager = getSystemService(NotificationManager.class);
@@ -784,8 +875,6 @@ public final class OverlayService extends Service implements MiniMenuView.Action
         Context context = overlayContext == null ? this : overlayContext;
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
-
-    private static int clamp(long value, int max) { return (int) Math.max(0L, Math.min((long) max, value)); }
 
     private static String bounded(String value, int max) {
         if (value.length() <= max) return value;

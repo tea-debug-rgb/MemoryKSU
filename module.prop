@@ -1,6 +1,6 @@
 id=memoryksu
 name=MemoryKSU
-version=0.8.0
-versionCode=8
+version=0.9.0
+versionCode=9
 author=Tea-rgb & OMP Codex
 description=Real-time memory inspection with a permission-gated Lua scripting framework, WebUI and a floating-button front-end. Never writes partitions or the boot chain.

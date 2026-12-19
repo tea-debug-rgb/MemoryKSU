@@ -12,9 +12,17 @@ the adaptive icon's monochrome layer. No bitmap assets or image dependencies are
 Use the root `build.sh` entry point; SDK/signing requirements are in [Build](../docs/Build.md).
 The APK installs/updates only after **WebUI → Home → Install / update companion**. Then
 open the companion, grant Android overlay/notification access and separately approve
-KernelSU root. Start the floating button. Tap to open script controls/console, drag to move.
+KernelSU root. Setup separates required overlay access from optional notifications; opening
+setup does not start controls. Recovery and safety details are initially collapsed.
+Start the floating button, then tap it to open **Scripts**, **Console**, or **Reviews**.
+Drag the header to move the pair; drag the bubble to dock it on any panel edge, or move it
+freely while collapsed. Drag the resize grip, tap it to reset, or use its accessibility
+Smaller / Larger / Reset size actions. Geometry and tab state are RAM-only.
+**Collapse** hides controls without stopping the overlay; **Stop overlay** removes both
+windows and disables saved recovery, without stopping independent scripts.
 Existing script grants remain editable in WebUI Scripts. Agent-submitted scripts and memory
-requests also appear in the floating review panel: inspect every package read/write request,
+requests also appear in **Reviews**, with a live pending count and fixed decisions:
+inspect every package read/write request,
 capability (including `time-unlimited` and `mcp-run`), runtime budget, complete manifest/source
 and update diff, then explicitly approve a subset or reject. All requests start unchecked.
 Approval leaves scripts disabled; enable/run separately in WebUI Scripts. Every update
@@ -22,6 +30,20 @@ requires fresh review. The WebUI independently polls the same pending reviews an
 a dialog even if the overlay is unavailable. Concurrent decisions carry the exact revision;
 the daemon rejects stale approvals. A truly granted unlimited runtime has a distinct badge
 in both the mini menu and WebUI Scripts.
+
+**Logs** explicitly selects a script's Console. Local companion Enable/Run and Run again
+open that script's Console immediately; starts from WebUI/MCP never change your tab or
+selection. Starting is not proof of Running: the refreshed daemon state is authoritative.
+Console output wraps and is selectable. Scroll upward to read without being pulled back
+down by polling; **Latest** follows the end. New scripts/runs start at their latest output.
+The displayed transport tail remains bounded to 32 Ki characters. Scripts' **Details**
+disclose descriptions, package permissions and requested capability states.
+
+Review grants start unchecked even when previously granted. Complete manifest, source and
+bounded update diff are disclosures in the review's single scrolling body; decisions stay
+outside it. A new revision resets choices and presents Reviews once; stable polls preserve
+choices, disclosures and navigation. Approval of memory access does not replay a failed
+operation. Deferring a review by switching tabs or collapsing grants nothing.
 
 Script metadata, output and cursors stay in RAM. The service removes its overlay on lost
 root/daemon/overlay access. Uninstall removes only this package for user 0 through Package
@@ -67,8 +89,30 @@ the root daemon.
 
 ## Focused verification
 
-After static integration, compile the actual APK with the root build entry point and the
-retained maintainer signing key. Exercise the real WebUI in a browser with a controlled
+For companion-only changes, run the Android-independent geometry assertions with JDK 17+:
+
+```sh
+mkdir -p build/companion-geometry-check
+javac -encoding UTF-8 --release 8 -d build/companion-geometry-check frontend/src/com/memoryksu/companion/OverlayGeometry.java tools/CompanionGeometryTest.java
+java -cp build/companion-geometry-check com.memoryksu.companion.CompanionGeometryTest
+```
+
+With the documented SDK and retained signing paths configured, build only the affected APK:
+
+```sh
+bash frontend/build.sh "$ANDROID_HOME" build/companion-ui "$(sed -n 's/^version=//p' module.prop)" "$(sed -n 's/^versionCode=//p' module.prop)"
+```
+
+This does not build a module ZIP; root `build.sh` remains the sole module-ZIP entry point.
+Host assertions and compilation do not establish native appearance or interaction.
+Use a dedicated disposable user0 device and matching installed certificate for deployment,
+through **WebUI Home → Install / update companion**, never a silent package replacement.
+Observe local versus external starts, console reading/Latest, revision-pinned decisions,
+all four docks, resizing, collapse/messages and repeated rotation on the actual overlay.
+Keep decisions visible with long disclosed source and large fonts. Stop or access/session
+loss must remove both windows; opening setup must not start anything.
+
+Exercise the real WebUI in a browser with a controlled
 KernelSU bridge fixture, then in KernelSU on a device: Settings navigation and
 keyboard focus; off/default state; invalid IPv4/port; enable/disable and token rotation;
 manual URL/token with companion stopped; token cleared on tab exit/disconnect; all five
@@ -112,3 +156,8 @@ Primary references consulted for the implementation:
 - [Runtime SDK extension availability](https://developer.android.com/guide/sdk-extensions)
 - [Public review checkboxes](https://developer.android.com/reference/android/widget/CheckBox)
 - [Selectable complete source text](https://developer.android.com/reference/android/widget/TextView#setTextIsSelectable(boolean))
+- [Independent vertical output scrolling](https://developer.android.com/reference/android/widget/ScrollView)
+- [Installed-script selector](https://developer.android.com/reference/android/widget/Spinner)
+- [Selector adapter](https://developer.android.com/reference/android/widget/ArrayAdapter)
+- [Resize accessibility actions](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction)
+- [Public accessibility dispatch](https://developer.android.com/reference/android/view/View.AccessibilityDelegate)

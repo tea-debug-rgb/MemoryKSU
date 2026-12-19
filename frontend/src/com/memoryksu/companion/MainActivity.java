@@ -8,6 +8,7 @@ import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -17,6 +18,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 public final class MainActivity extends Activity {
+    private CompanionStyle style;
     private static final int REQUEST_NOTIFICATIONS = 17;
     private static volatile MainActivity visibleActivity;
 
@@ -45,82 +47,105 @@ public final class MainActivity extends Activity {
     }
 
     private void buildPage() {
-        int bg = 0xff101715, surface = 0xff192321, fg = 0xffeef6f3, muted = 0xffa9b8b2, accent = 0xff8ee6cb;
+        style = new CompanionStyle(this);
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(22), dp(28), dp(22), dp(24));
-        page.setBackgroundColor(bg);
+        page.setPadding(style.dp(16), style.dp(20), style.dp(16), style.dp(24));
+        page.setBackgroundColor(CompanionStyle.BG);
 
-        TextView eyebrow = text("KERNELSU / COMPANION", 12, accent);
+        TextView eyebrow = style.text("KERNELSU / COMPANION", 12, CompanionStyle.ACCENT);
         eyebrow.setLetterSpacing(0.15f);
-        page.addView(eyebrow, matchWrap());
-        TextView title = text("MemoryKSU", 30, fg);
-        title.setPadding(0, dp(8), 0, dp(6));
-        page.addView(title, matchWrap());
-        TextView intro = text("Floating controls for your permission-gated scripts.", 16, muted);
-        intro.setPadding(0, 0, 0, dp(18));
-        page.addView(intro, matchWrap());
+        page.addView(eyebrow, CompanionStyle.matchWrap());
+        TextView title = style.text("MemoryKSU", 24, CompanionStyle.FG);
+        title.setPadding(0, style.dp(8), 0, style.dp(6));
+        page.addView(title, CompanionStyle.matchWrap());
+        TextView intro = style.text("Floating controls for your permission-gated scripts.", 15, CompanionStyle.MUTED);
+        intro.setPadding(0, 0, 0, style.dp(16));
+        page.addView(intro, CompanionStyle.matchWrap());
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(16), dp(18), dp(18));
-        card.setBackground(round(surface, dp(18), 0xff33463f));
-        page.addView(card, matchWrap());
-        TextView heading = text("Permissions required", 18, fg);
-        heading.setPadding(0, 0, 0, dp(14));
-        card.addView(heading, matchWrap());
-        overlayStatus = text("Overlay access: checking", 15, muted);
-        card.addView(overlayStatus, matchWrap());
-        overlayButton = makeButton("Allow overlay access", accent, bg);
+        LinearLayout access = style.card();
+        page.addView(access, CompanionStyle.matchWrap());
+        TextView heading = style.text("Access", 18, CompanionStyle.FG);
+        heading.setPadding(0, 0, 0, style.dp(12));
+        access.addView(heading, CompanionStyle.matchWrap());
+        overlayStatus = style.text("Overlay access: checking", 15, CompanionStyle.MUTED);
+        access.addView(overlayStatus, CompanionStyle.matchWrap());
+        overlayButton = style.button("Allow overlay access", CompanionStyle.ACCENT, CompanionStyle.ON_ACCENT);
         overlayButton.setOnClickListener(view -> openOverlaySettings());
-        LinearLayout.LayoutParams action = matchWrap(); action.topMargin = dp(8);
-        card.addView(overlayButton, action);
-
-        TextView explanation = text("The floating button is drawn above other apps. Android controls this special access; MemoryKSU never grants it silently.", 13, muted);
-        explanation.setPadding(0, dp(12), 0, dp(14));
-        card.addView(explanation, matchWrap());
+        LinearLayout.LayoutParams action = CompanionStyle.matchWrap();
+        action.topMargin = style.dp(12);
+        access.addView(overlayButton, action);
+        TextView explanation = style.text("Required to draw floating controls above other apps. Only Android can grant this access.", 13, CompanionStyle.MUTED);
+        explanation.setPadding(0, style.dp(12), 0, 0);
+        access.addView(explanation, CompanionStyle.matchWrap());
         if (Build.VERSION.SDK_INT >= 33) {
-            notificationButton = makeButton("Allow notifications (optional)", 0xff263532, fg);
+            notificationButton = style.button("Allow notifications (optional)", CompanionStyle.RAISED, CompanionStyle.FG);
             notificationButton.setOnClickListener(view -> requestPermissions(
                 new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS));
-            action = matchWrap(); action.topMargin = dp(6);
-            card.addView(notificationButton, action);
+            action = CompanionStyle.matchWrap();
+            action.topMargin = style.dp(12);
+            access.addView(notificationButton, action);
         }
-        TextView notificationInfo = text("Notifications are optional. If blocked, script notifications are explicitly shown in the overlay instead. Android still requires a foreground-service notice (visible in Active apps when notifications are denied).", 13, muted);
-        notificationInfo.setPadding(0, dp(12), 0, dp(12));
-        card.addView(notificationInfo, matchWrap());
-        serviceStatus = text(OverlayService.currentState(), 15, muted);
-        card.addView(serviceStatus, matchWrap());
-        startButton = makeButton("Start floating button", accent, bg);
+        TextView notificationInfo = style.text("Notifications are optional; denied script alerts appear in the overlay.", 13, CompanionStyle.MUTED);
+        notificationInfo.setPadding(0, style.dp(12), 0, 0);
+        access.addView(notificationInfo, CompanionStyle.matchWrap());
+
+        LinearLayout controls = style.card();
+        action = CompanionStyle.matchWrap();
+        action.topMargin = style.dp(12);
+        page.addView(controls, action);
+        heading = style.text("Floating controls", 18, CompanionStyle.FG);
+        heading.setPadding(0, 0, 0, style.dp(12));
+        controls.addView(heading, CompanionStyle.matchWrap());
+        serviceStatus = style.text(OverlayService.currentState(), 15, CompanionStyle.MUTED);
+        controls.addView(serviceStatus, CompanionStyle.matchWrap());
+        TextView approval = style.text("KernelSU root approval is requested when you start the overlay.", 13, CompanionStyle.MUTED);
+        approval.setPadding(0, style.dp(12), 0, 0);
+        controls.addView(approval, CompanionStyle.matchWrap());
+        startButton = style.button("Start floating button", CompanionStyle.ACCENT, CompanionStyle.ON_ACCENT);
         startButton.setOnClickListener(view -> startOverlay());
-        action = matchWrap(); action.topMargin = dp(10);
-        card.addView(startButton, action);
-        stopButton = makeButton("Stop floating button", 0xff263532, fg);
+        action = CompanionStyle.matchWrap();
+        action.topMargin = style.dp(12);
+        controls.addView(startButton, action);
+        stopButton = style.button("Stop floating button", CompanionStyle.RAISED, CompanionStyle.FG);
         stopButton.setOnClickListener(view ->
             OverlayLifecycle.stop(this, "Overlay service: stopped · automatic recovery disabled"));
-        action = matchWrap(); action.topMargin = dp(8);
-        card.addView(stopButton, action);
-        recoveryStatus = text(OverlayLifecycle.setupState(this), 13, muted);
-        recoveryStatus.setPadding(0, dp(14), 0, dp(8));
-        card.addView(recoveryStatus, matchWrap());
-        TextView recoveryInfo = text("Start remembers only your overlay-enabled choice for Android user0. Android may restore healthy controls after process death or a user-initiated framework restart; boot and app-update recovery are best effort after unlock. Root access and a running module daemon are still required. Stop, failed checks or revoked overlay access disable recovery. Scripts are never started automatically.", 13, muted);
-        card.addView(recoveryInfo, matchWrap());
-        TextView manualRecovery = text("Android/OEM startup limits or missing broadcasts can leave controls stopped. If that happens, open this app, check overlay access and KernelSU approval, then press Start explicitly. Android force-stop blocks recovery until you interact with this app; on Android 15+ reopening can trigger boot recovery of your saved opt-in. Use Stop floating button to keep controls off.", 13, muted);
-        manualRecovery.setPadding(0, dp(10), 0, 0);
-        card.addView(manualRecovery, matchWrap());
+        action = CompanionStyle.matchWrap();
+        action.topMargin = style.dp(12);
+        controls.addView(stopButton, action);
+        recoveryStatus = style.text(OverlayLifecycle.setupState(this), 13, CompanionStyle.MUTED);
+        recoveryStatus.setPadding(0, style.dp(12), 0, 0);
+        controls.addView(recoveryStatus, CompanionStyle.matchWrap());
 
-        TextView boundary = text("MemoryKSU · SAFETY BOUNDARY", 13, accent);
-        boundary.setPadding(0, dp(24), 0, dp(8));
-        page.addView(boundary, matchWrap());
-        TextView detail = text("The app only sends shell-quoted management commands to the module. Target discovery, RAM reads and writes, Lua execution and permission checks remain in memk-sud. Pending agent submissions appear in the floating review panel; explicitly approve a subset or reject. Approval never enables or runs a script. WebUI Settings controls opt-in MCP pairing, with a manual URL and token even when this app is stopped.", 14, muted);
-        page.addView(detail, matchWrap());
-        TextView root = text("When you start the overlay, KernelSU will ask whether to grant this app root. If denied, the floating controls remain unavailable.", 13, muted);
-        root.setPadding(0, dp(14), 0, 0);
-        page.addView(root, matchWrap());
+        LinearLayout recovery = style.card();
+        action = CompanionStyle.matchWrap();
+        action.topMargin = style.dp(12);
+        page.addView(recovery, action);
+        Button disclosure = style.button("Recovery & safety · Show", CompanionStyle.RAISED, CompanionStyle.FG);
+        recovery.addView(disclosure, CompanionStyle.matchWrap());
+        TextView details = style.text(
+            "The floating button is drawn above other apps. Android controls this special access; MemoryKSU never grants it silently.\n\n"
+            + "Notifications are optional. If blocked, script notifications are explicitly shown in the overlay instead. Android still requires a foreground-service notice (visible in Active apps when notifications are denied).\n\n"
+            + "Start remembers only your overlay-enabled choice for Android user0. Android may restore healthy controls after process death or a user-initiated framework restart; boot and app-update recovery are best effort after unlock. Root access and a running module daemon are still required. Stop, failed checks or revoked overlay access disable recovery. Scripts are never started automatically.\n\n"
+            + "Android/OEM startup limits or missing broadcasts can leave controls stopped. If that happens, open this app, check overlay access and KernelSU approval, then press Start explicitly. Android force-stop blocks recovery until you interact with this app; on Android 15+ reopening can trigger boot recovery of your saved opt-in. Use Stop floating button to keep controls off.\n\n"
+            + "MemoryKSU · SAFETY BOUNDARY\n"
+            + "The app only sends shell-quoted management commands to the module. Target discovery, RAM reads and writes, Lua execution and permission checks remain in memk-sud. Pending agent submissions appear in the floating review panel; explicitly approve a subset or reject. Approval never enables or runs a script. WebUI Settings controls opt-in MCP pairing, with a manual URL and token even when this app is stopped.\n\n"
+            + "When you start the overlay, KernelSU will ask whether to grant this app root. If denied, the floating controls remain unavailable.",
+            13, CompanionStyle.MUTED);
+        details.setPadding(0, style.dp(12), 0, 0);
+        // Keep the explanation in normal page flow only when explicitly disclosed.
+        // https://developer.android.com/reference/android/view/View#setVisibility(int)
+        details.setVisibility(View.GONE);
+        recovery.addView(details, CompanionStyle.matchWrap());
+        disclosure.setOnClickListener(view -> {
+            boolean show = details.getVisibility() != View.VISIBLE;
+            details.setVisibility(show ? View.VISIBLE : View.GONE);
+            disclosure.setText(show ? "Recovery & safety · Hide" : "Recovery & safety · Show");
+        });
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
-        scroll.setBackgroundColor(bg);
+        scroll.setBackgroundColor(CompanionStyle.BG);
         scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
@@ -188,17 +213,18 @@ public final class MainActivity extends Activity {
             OverlayLifecycle.stop(this, "Overlay access was revoked. Restore access, then press Start explicitly.");
         recoveryStatus.setText(OverlayLifecycle.setupState(this));
         overlayStatus.setText(allowed ? "Overlay access: allowed" : "Overlay access: not granted");
-        overlayStatus.setTextColor(allowed ? 0xff8ee6cb : 0xffe2b77e);
+        overlayStatus.setTextColor(allowed ? CompanionStyle.SUCCESS : CompanionStyle.WARNING);
         overlayButton.setText(allowed ? "Manage overlay access" : "Allow overlay access");
         boolean notifications = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
         if (notificationButton != null) {
             notificationButton.setText(notifications ? "Notification permission: allowed" : "Allow notifications (optional)");
             notificationButton.setEnabled(!notifications);
+            notificationButton.setAlpha(notifications ? 0.42f : 1f);
         }
         startButton.setEnabled(allowed && primaryUser);
         if (allowed && primaryUser) startButton.setAlpha(1f);
-        else startButton.setAlpha(0.48f);
+        else startButton.setAlpha(0.42f);
     }
 
     static void publishState(String value) {
@@ -212,33 +238,4 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private Button makeButton(String label, int fill, int foreground) {
-        Button button = new Button(this);
-        button.setAllCaps(false);
-        button.setText(label);
-        button.setTextColor(foreground);
-        button.setBackground(round(fill, dp(12), fill));
-        return button;
-    }
-
-    private TextView text(String value, int sp, int color) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(sp);
-        view.setTextColor(color);
-        return view;
-    }
-
-    private android.graphics.drawable.GradientDrawable round(int color, int radius, int stroke) {
-        android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadius(radius);
-        shape.setStroke(dp(1), stroke);
-        return shape;
-    }
-
-    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private LinearLayout.LayoutParams matchWrap() {
-        return new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-    }
 }

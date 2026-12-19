@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="memk_launcher_background">#101715</color>
-    <color name="memk_launcher_foreground">#8EE6CB</color>
+    <color name="memk_launcher_background">#101515</color>
+    <color name="memk_launcher_foreground">#9CDEC8</color>
 </resources>
